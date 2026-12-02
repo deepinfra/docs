@@ -298,7 +298,7 @@ See [`examples/sandbox-quickstart.ts`](https://github.com/deepinfra/deepinfra-no
 
 ## HTTP API
 
-Everything above is also available directly over HTTP. Authenticate with your [API key](/account/authentication).
+Everything above is also available directly over HTTP. Authenticate with your [API key](/account/authentication); only the plan catalog is public.
 
 Create a sandbox:
 
@@ -387,11 +387,10 @@ curl -X DELETE https://api.deepinfra.com/v1/sandboxes/{sandbox_id} \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY"
 ```
 
-List available plans and current pricing:
+List available plans and current pricing (no API key needed):
 
 ```bash
-curl https://api.deepinfra.com/v1/sandboxes/catalog \
-  -H "Authorization: Bearer $DEEPINFRA_API_KEY"
+curl https://api.deepinfra.com/v1/sandboxes/catalog
 ```
 
 See the [API Reference](https://docs.deepinfra.com/api-reference) for full schemas.
