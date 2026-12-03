@@ -8,7 +8,7 @@ Sandboxes give you an isolated Linux microVM on demand, ready to run code the mo
 
 Sandboxes are ephemeral by design: they're short-lived, and data inside them is not backed up or guaranteed to persist while they run. Treat a sandbox as scratch space — write anything you want to keep to external storage before it shuts down.
 
-Manage sandboxes at [Dashboard → Sandboxes](https://deepinfra.com/dash/sandboxes), or drive them entirely from the [Python SDK](#python-sdk) or [HTTP API](#http-api).
+Manage sandboxes at [Dashboard → Sandboxes](https://deepinfra.com/dash/sandboxes), or drive them entirely from the [Python SDK](#python-sdk), [TypeScript SDK](#typescript-sdk), or [HTTP API](#http-api). A sandbox runs our default image, or [any public container image](#custom-images) you name.
 
 <Note>
   This page focuses on the details that aren't obvious from the API surface alone — what actually survives a restart, how long a sandbox lives, and where the sharp edges are. If you only read one section, read [Filesystem and persistence](#filesystem-and-persistence).
@@ -16,7 +16,9 @@ Manage sandboxes at [Dashboard → Sandboxes](https://deepinfra.com/dash/sandbox
 
 ## Quickstart
 
-```python
+<CodeGroup>
+
+```python Python
 from deepinfra import Sandbox
 
 sb = Sandbox.create(plan="medium", timeout="10m")   # blocks until running
@@ -35,6 +37,27 @@ sb.start()       # resumes with /workspace intact, everything else reset
 sb.terminate()   # deletes the sandbox, including /workspace
 ```
 
+```typescript TypeScript
+import { Sandbox } from "deepinfra";
+
+const sb = await Sandbox.create({ plan: "medium", timeout: "10m" }); // resolves once running
+
+const r = await sb.exec("bash", "-c", "pip install --break-system-packages pandas && python3 -c 'import pandas; print(pandas.__version__)'");
+console.log(r.stdout, r.stderr, r.returncode);
+
+const out = (await sb.runPython("print(21 * 2)")).check(); // .check() throws on non-zero exit
+console.log(out.stdout);                                     // "42"
+
+await sb.fs.write("/workspace/in.csv", "a,b\n1,2\n"); // fs.read/write only reach inside /workspace
+const data = await sb.fs.read("/workspace/in.csv");   // Buffer
+
+await sb.stop();      // frees compute, keeps /workspace
+await sb.start();     // resumes with /workspace intact, everything else reset
+await sb.terminate(); // deletes the sandbox, including /workspace
+```
+
+</CodeGroup>
+
 That's the whole lifecycle: create, run, move files, stop or terminate.
 
 ## Plans and pricing
@@ -44,16 +67,57 @@ Sandboxes come in multiple plan sizes, from a quick script to a heavier data-pro
 For current plan specs (vCPU, RAM, disk) and hourly pricing, don't hardcode numbers — check the live catalog:
 
 - Dashboard: [deepinfra.com/dash/sandboxes#catalog](https://deepinfra.com/dash/sandboxes#catalog)
-- API: `GET /v1/sandboxes/catalog` (see [HTTP API](#http-api)), or `Sandbox.catalog()` in the Python SDK
+- API: `GET /v1/sandboxes/catalog` (see [HTTP API](#http-api)), or `Sandbox.catalog()` in the [Python](#python-sdk) or [TypeScript](#typescript-sdk) SDK
 
 Billing is per-second with no minimum, and only runs while a sandbox is `creating`, `starting`, `running`, or `stopping` — a `stopped` sandbox costs nothing. Because the meter starts while the microVM is still booting and keeps running for the few seconds it takes to save your disk on `stop()`, per-call cost is "wall clock the sandbox occupied capacity," not strictly "wall clock you could run commands."
+
+## Custom images
+
+By default a sandbox runs our image: Ubuntu with Python, Node.js, git, build tools and the usual command-line utilities, started from a warm pool in about a second. To run your own toolchain instead, pass `image` with any public container image:
+
+<CodeGroup>
+
+```python Python
+sb = Sandbox.create(image="python:3.12-slim")
+print(sb.image)   # docker.io/library/python:3.12-slim@sha256:...
+```
+
+```typescript TypeScript
+const sb = await Sandbox.create({ image: "python:3.12-slim" });
+console.log(sb.image); // docker.io/library/python:3.12-slim@sha256:...
+```
+
+```bash cURL
+curl -X POST https://api.deepinfra.com/v1/sandboxes \
+  -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"image": "python:3.12-slim"}'
+```
+
+</CodeGroup>
+
+**What an image must be.** It's checked when you create the sandbox, before anything starts:
+
+- From one of these registries: Docker Hub (`docker.io`, the default for a short name like `python:3.12-slim`), `ghcr.io`, `quay.io`, `gcr.io`, `public.ecr.aws`, `mcr.microsoft.com`, or `nvcr.io`. Private images and other registries aren't supported.
+- Written as `[registry/]repository[:tag][@sha256:digest]`, at most 512 bytes.
+- Built for linux/amd64. A multi-platform image is fine; an arm64-only one is refused.
+- At most 4 GiB compressed and 127 layers, and at most 20 GB once unpacked.
+- It must contain `/bin/sh`. Busybox is enough, so `alpine` and `busybox` work; distroless images without a shell don't.
+
+**Pinned at create.** The tag is resolved once, to the digest of its linux/amd64 image, and `image` reports that pinned reference. A later `start()` runs exactly that image, even if the tag has moved since. If the registry stops serving that digest (deleted, or made private), a `start()` on a node that doesn't still have it can fail.
+
+**How it runs.** Commands run as `root`, whatever `USER` the image sets, and the image's `ENTRYPOINT` and `CMD` are not run: nothing starts until you `exec()`. `/workspace` exists in every image and keeps the same persistence rules. `run_python()`/`runPython()` need `python3` in the image, and on an image without bash, run shell code with `sh -c` rather than `bash -c`.
+
+**First start.** A custom image isn't in the warm pool, so creating the sandbox pulls it. Common images start in 6–20 seconds; a 3.6 GiB image takes about 2 minutes on a node that hasn't pulled it before, and a restart on the same node takes seconds. We wait up to 8 minutes for a pull. The SDKs wait up to 10 minutes for `create()` when you pass an image, instead of the usual 5. Pull time is billed like the rest of a start.
+
+**When an image doesn't work.** A reference that fails the checks above is refused with `400` and the reason, and no sandbox is created. An image that passes them but can't start (no usable shell, too large once unpacked, gone from its registry by the time the node pulls it) moves the sandbox to `failed` as soon as that's clear, with the reason in `fail_reason`, and isn't retried — the SDKs raise `SandboxFailedError` carrying it. A `503` means custom images are briefly unavailable or the image's registry isn't answering (or is rate-limiting us); retry later.
 
 ## Lifecycle and timeouts
 
 | State | Description |
 |-------|--------------|
 | `creating` | The sandbox is being provisioned |
-| `starting` | A fresh container is booting from the base image |
+| `starting` | A fresh container is booting from the sandbox's image |
 | `running` | The sandbox is active and accepting commands |
 | `stopping` | The sandbox is shutting down; `/workspace` is being saved |
 | `stopped` | Shut down — not billed, `/workspace` preserved |
@@ -71,14 +135,14 @@ A sandbox is subject to three independent clocks:
 Independently, each `exec()` command has its own timeout: 60 seconds by default, up to a hard cap of 30 minutes.
 
 <Warning>
-  A `failed` sandbox is not something to recover from — it is automatically deleted within about **5 minutes**, and unlike a clean `stop()`, its `/workspace` is **not** preserved. Treat `failed` as data loss, not a state to `start()` your way out of. `GET`/list responses include a `fail_reason` field with why it failed — useful for debugging, though the Python SDK doesn't expose it as an attribute yet, so read it from the raw HTTP response if you need it.
+  A `failed` sandbox is not something to recover from — it is automatically deleted within about **5 minutes**, and unlike a clean `stop()`, its `/workspace` is **not** preserved. Treat `failed` as data loss, not a state to `start()` your way out of. `GET`/list responses include a `fail_reason` field with why it failed. The SDKs expose it as `sb.fail_reason` (Python) and `sb.failReason` (TypeScript), and the `SandboxFailedError` they raise carries it too.
 </Warning>
 
 ## Filesystem and persistence
 
 The persistence model is narrower than "it's a VM, everything sticks around" — this is the part worth reading closely.
 
-**Only `/workspace` survives a `stop()` / `start()` cycle.** Everything else — packages installed outside it, environment changes, background processes, anything written to `/tmp`, `/root`, or elsewhere — is gone the moment you `start()` again. That's because `start()` always boots a **fresh container from the base image**; it never resumes a suspended VM. Only `/workspace`'s contents come back. The rest of the container's own disk is small (a couple GB) regardless of plan, so treat `/workspace` as the one place anything you need to keep should live — don't count on `pip install`-ed packages surviving a stop.
+**Only `/workspace` survives a `stop()` / `start()` cycle.** Everything else — packages installed outside it, environment changes, background processes, anything written to `/tmp`, `/root`, or elsewhere — is gone the moment you `start()` again. That's because `start()` always boots a **fresh container from the sandbox's image**; it never resumes a suspended VM. Only `/workspace`'s contents come back. Everything outside `/workspace` shares a 20 GB disk of its own, whatever the plan; filling it makes writes fail with `No space left on device` but doesn't take the sandbox down. Treat `/workspace` as the one place anything you need to keep should live — don't count on `pip install`-ed packages surviving a stop.
 
 `fs.read()` and `fs.write()` enforce this directly: paths outside `/workspace` are rejected with `400` (`BadRequestError`), not silently redirected. Reading a path that doesn't exist returns `404`; reading something that isn't a regular file (a directory, for instance) also returns `400`. Both directions are capped at 100 MiB per call (`413` / `ContentTooLargeError`) — the same limit applies whether you're writing or reading.
 
@@ -92,15 +156,15 @@ Every sandbox boots as its own microVM — via Kata Containers running on QEMU/K
 
 - A sandbox can reach the public internet (so `pip install` works), but accepts **no inbound connections** at all.
 - It can't reach other sandboxes or DeepInfra's internal infrastructure.
-- Egress and ingress are each capped at **200 Mbit/s**.
+- Downloads into a sandbox are capped at **1 Gbit/s**, and uploads out of it at **200 Mbit/s**.
 - Outbound SMTP (ports 25, 465, 587) is blocked.
 
 ## Limits and quotas
 
-- **Active sandboxes** — up to **25 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this; `stopped` doesn't. Going over it returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDK) instead of a silent failure.
+- **Active sandboxes** — up to **25 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this; `stopped` doesn't. Going over it returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDKs) instead of a silent failure.
 - **Fleet capacity** — sandboxes run on a shared fleet, so a capacity crunch across all customers can occasionally return a `503` (`CapacityError`) on creation even when you're well under your own limit. Retry with backoff.
 - **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above).
-- **Disk** — scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); the container's own disk outside `/workspace` is only a couple GB regardless of plan.
+- **Disk** — `/workspace` scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); everything outside it shares 20 GB regardless of plan.
 
 ## Tags
 
@@ -123,29 +187,31 @@ Tags are set once at creation — there's no endpoint to update them afterward.
 | Cause | HTTP status | SDK exception |
 |-------|--------------|----------------|
 | Malformed request (bad/outside-`/workspace` path, empty command, timeout out of range) | `400` | `BadRequestError` |
+| Image refused at create (registry not supported, image not found or not public, no linux/amd64 variant, over 4 GiB compressed, not a valid reference) | `400` | `BadRequestError` |
 | Missing/invalid API key | `401` | `AuthenticationError` |
 | Account suspended | `402` | *(none yet — generic `APIStatusError`)* |
 | Sandbox not found (or not yours) | `404` | `NotFoundError` |
 | Wrong state for this operation | `409` | `ConflictError` |
 | File transfer body over 100 MiB (either direction) | `413` | `ContentTooLargeError` |
 | Over the 25-active-sandboxes cap | `429` | `RateLimitError` / `TooManySandboxesError` |
-| Shared fleet capacity exhausted, or creation temporarily disabled | `503` | `CapacityError` |
+| Shared fleet capacity exhausted, creation temporarily disabled, custom images temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
 | Internal error | `5xx` | `InternalServerError` |
 
-The Python SDK adds a few client-side exceptions for conditions that aren't a single HTTP response: `SandboxTimeoutError` (waiting for a state transition took too long), `SandboxFailedError` (the sandbox went to `failed` while you were waiting on it), `SandboxExecError` (the exec stream ended without a return code), and `CommandFailedError` (raised by `.check()` on a non-zero exit).
+The Python and TypeScript SDKs each add a few client-side exceptions (same names in both) for conditions that aren't a single HTTP response: `SandboxTimeoutError` (waiting for a state transition took too long), `SandboxFailedError` (the sandbox went to `failed` while you were waiting on it; it carries the server's `fail_reason` / `failReason`), `SandboxExecError` (the exec stream ended without a return code), and `CommandFailedError` (raised by `.check()` on a non-zero exit).
 
 ## Python SDK
 
 ```bash
-pip install deepinfra
+pip install -U deepinfra
 ```
 
-Set `DEEPINFRA_API_KEY` (the same key you use for inference, from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys)) and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
+Custom images need version 0.4.0 or later. Set `DEEPINFRA_API_KEY` (the same key you use for inference, from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys)) and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
 
 A few things worth knowing beyond the basic example:
 
 - `timeout` accepts plain seconds (`600`) or a duration string (`"90s"`, `"10m"`, `"2h"`, `"1h30m"`).
-- `Sandbox.create()` blocks until the sandbox is `running` by default. Pass `wait=False` to get it back immediately in whatever state it's in, or `wait_timeout=` to change how long to wait.
+- `Sandbox.create()` blocks until the sandbox is `running` by default. Pass `wait=False` to get it back immediately in whatever state it's in, or `wait_timeout=` (seconds) to change how long to wait: 300 by default, 600 when you pass `image=`.
+- `sb.image` is the sandbox's pinned image, and `sb.fail_reason` says why a `failed` sandbox failed.
 - `Sandbox.from_id("sb-...")` reattaches to a sandbox by ID from anywhere in your code — you're not stuck driving it from the process that created it.
 - Every network method has an `a`-prefixed async twin (`acreate`, `aexec`, `aterminate`, and so on), so orchestrating many sandboxes at once is a normal `asyncio` program:
 
@@ -179,9 +245,60 @@ sb.exec("python3", "/workspace/script.py", timeout="30m")
 
 **Coming soon:** `exec_stream()` for live command output, `snapshot()` / `Sandbox.from_snapshot()` for point-in-time snapshots you control, `expose_port()`, and `fs.upload_dir()`.
 
+## TypeScript SDK
+
+```bash
+npm install deepinfra@latest
+```
+
+Custom images need version 2.3.0 or later. Set `DEEPINFRA_API_KEY` (the same key you use for inference, from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys)) — the [Quickstart](#quickstart) above has a TypeScript tab.
+
+A few things worth knowing beyond the basic example:
+
+- `timeout` accepts plain seconds (`600`) or a duration string (`"90s"`, `"10m"`, `"2h"`, `"1h30m"`), same as Python.
+- `Sandbox.create()` resolves once the sandbox is `running` by default. Pass `wait: false` to get it back immediately in whatever state it's in, or `waitTimeout` (seconds) to change how long it waits: 300 by default, 600 when you pass `image`.
+- `sb.image` is the sandbox's pinned image, and `sb.failReason` says why a `failed` sandbox failed.
+- `Sandbox.fromId("sb-...")` reattaches to a sandbox by ID from anywhere in your code — same idea as the Python SDK's `from_id()`.
+- Every method already returns a `Promise` — there's no separate async client or `a`-prefixed twin like Python's `acreate`/`aexec`. `Promise.all()` over several `Sandbox.create()` calls is how you run many sandboxes at once.
+- Clean up with `try`/`finally` — or `await using`, since `Sandbox` implements `Symbol.asyncDispose` and terminates at the end of the block:
+
+```typescript
+const sb = await Sandbox.create({ plan: "small" });
+try {
+  await sb.runPython("open('/workspace/out.txt', 'w').write('hi')");
+  console.log((await sb.fs.read("/workspace/out.txt")).toString()); // fs.read() returns a Buffer, not a string
+} finally {
+  await sb.terminate();
+}
+```
+
+- `execStream()` yields output while the command runs; the last event carries the exit code:
+
+```typescript
+for await (const event of sb.execStream("bash", "-c", "pip install --break-system-packages requests", { timeout: "5m" })) {
+  if (event.type === "stdout") process.stdout.write(event.data);
+  else if (event.type === "stderr") process.stderr.write(event.data);
+  else console.log("exit code", event.returncode);
+}
+```
+
+- `exec()` and `execStream()` take an `AbortSignal` (`{ signal }`): aborting makes the pending call or loop throw the signal's reason. Neither aborting nor leaving an `execStream()` loop early stops the command — it keeps running in the sandbox until it exits or reaches its `timeout`.
+- For large scripts, write the file and run it rather than passing code inline:
+
+```typescript
+import fs from "node:fs";
+
+await sb.fs.write("/workspace/script.py", await fs.promises.readFile("script.py", "utf8"));
+await sb.exec("python3", "/workspace/script.py", { timeout: "30m" });
+```
+
+Errors follow the [table above](#errors), with the same exception names as Python. If `Sandbox.create()` fails while waiting for the sandbox to come up, the thrown error carries `.sandboxId` so you can inspect or terminate the sandbox it already created, and `SandboxFailedError` carries `.failReason`.
+
+See [`examples/sandbox-quickstart.ts`](https://github.com/deepinfra/deepinfra-node/blob/main/examples/sandbox-quickstart.ts) in the SDK repo for a runnable end-to-end example.
+
 ## HTTP API
 
-Everything above is also available directly over HTTP. Authenticate with your [API key](/account/authentication).
+Everything above is also available directly over HTTP. Authenticate with your [API key](/account/authentication); only the plan catalog is public.
 
 Create a sandbox:
 
@@ -200,6 +317,8 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 {"sandbox_id": "sb-xxxxxxxxxxxxxxxx"}
 ```
 
+Add `"image": "python:3.12-slim"` to the body to boot from a [custom image](#custom-images).
+
 Get or list sandboxes:
 
 ```bash
@@ -208,6 +327,21 @@ curl https://api.deepinfra.com/v1/sandboxes/{sandbox_id} \
 
 curl https://api.deepinfra.com/v1/sandboxes \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY"
+```
+
+A sandbox's `image` is the pinned reference, and `fail_reason` is empty unless it `failed`:
+
+```json
+{
+  "sandbox_id": "sb-xxxxxxxxxxxxxxxx",
+  "plan": "medium",
+  "image": "docker.io/library/python:3.12-slim@sha256:...",
+  "state": "running",
+  "tags": {"job": "etl-42"},
+  "created_at": 1764660000,
+  "provider": "kata-qemu",
+  "fail_reason": ""
+}
 ```
 
 Run a command — the response is streamed as `application/x-ndjson`, one JSON object per line, ending in exactly one terminal line (`{"returncode": N}` on completion, or `{"error": "..."}` if the command timed out or otherwise couldn't finish):
@@ -253,11 +387,10 @@ curl -X DELETE https://api.deepinfra.com/v1/sandboxes/{sandbox_id} \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY"
 ```
 
-List available plans and current pricing:
+List available plans and current pricing (no API key needed):
 
 ```bash
-curl https://api.deepinfra.com/v1/sandboxes/catalog \
-  -H "Authorization: Bearer $DEEPINFRA_API_KEY"
+curl https://api.deepinfra.com/v1/sandboxes/catalog
 ```
 
 See the [API Reference](https://docs.deepinfra.com/api-reference) for full schemas.
@@ -272,6 +405,9 @@ Three independent clocks apply: it idles out after its configured `timeout` (1 h
 
 **What happens if my sandbox crashes?**
 It moves to `failed` and is deleted within about 5 minutes — `/workspace` is **not** preserved in this case. Only a clean `stop()` guarantees your data survives.
+
+**Can I use my own image?**
+Yes, any public linux/amd64 image with `/bin/sh` from one of the supported registries — see [Custom images](#custom-images). Private images aren't supported.
 
 **Can a sandbox reach other sandboxes, or my own infrastructure?**
 No. It can reach the public internet, but not other sandboxes and not DeepInfra's internal infrastructure.
