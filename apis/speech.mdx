@@ -67,6 +67,37 @@ console.log(response.text);
 }
 ```
 
+## Nemotron 3.5 Transcribe: instructions and speaker labels
+
+[Nemotron 3.5 Transcribe](https://deepinfra.com/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) follows a text instruction. By default, it writes a readable transcript with punctuation and capitalization, without fillers and accidental repetitions. It has two text fields:
+
+- `instruction` replaces the default instruction. Use it to change the output style. A custom instruction can lower accuracy; test it on your own audio before you use it in production.
+- `prompt` (OpenAI-compatible API) or `initial_prompt` (inference API) is context terms only: names and vocabulary that occur in the audio. Do not put instructions in it.
+
+Speaker labels: on the OpenAI-compatible API, set `response_format=diarized_json`, or `diarize=true` with `response_format=verbose_json` (OpenAI SDK: `extra_body={"diarize": True}`). On the inference API, set `diarize=true`. Every segment, and every word when you ask for word timestamps, gets a speaker (`speaker_0`, `speaker_1`, ...) that stays the same across the whole recording. The `json`, `text`, `srt` and `vtt` formats contain no speakers. Speaker tags such as `<spk:0>` in an instruction do not give speaker labels.
+
+<CodeGroup>
+
+```bash OpenAI-compatible API
+curl "https://api.deepinfra.com/v1/openai/audio/transcriptions" \
+    -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+    -F file=@meeting.mp3 \
+    -F model=nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B \
+    -F response_format=diarized_json \
+    -F "timestamp_granularities[]=word"
+```
+
+```bash Inference API
+curl -X POST \
+    -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+    -F audio=@meeting.mp3 \
+    -F diarize=true \
+    -F chunk_level=word \
+    'https://api.deepinfra.com/v1/inference/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B'
+```
+
+</CodeGroup>
+
 ## Additional parameters
 
 Each model exposes different parameters (language, task, etc.). Check the model's API documentation page for details.
