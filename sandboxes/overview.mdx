@@ -16,12 +16,14 @@ Manage sandboxes at [Dashboard → Sandboxes](https://deepinfra.com/dash/sandbox
 
 ## Quickstart
 
+You need an API key with the `compute:sandbox` [scope](/account/authentication#scopes). A new key doesn't have it: add it on the key's page at [Dashboard → Keys](https://deepinfra.com/dash/keys), or use an unrestricted key. Without it, every sandbox call except the [plan catalog](#plans-and-pricing) is refused with `403`.
+
 <CodeGroup>
 
 ```python Python
 from deepinfra import Sandbox
 
-sb = Sandbox.create(plan="medium", timeout="10m")   # blocks until running
+sb = Sandbox.create(plan="small", timeout="10m")    # blocks until running
 
 r = sb.exec("bash", "-c", "pip install pandas && python -c 'import pandas; print(pandas.__version__)'")
 print(r.stdout, r.stderr, r.returncode)
@@ -40,7 +42,7 @@ sb.terminate()   # deletes the sandbox, including /workspace
 ```typescript TypeScript
 import { Sandbox } from "deepinfra";
 
-const sb = await Sandbox.create({ plan: "medium", timeout: "10m" }); // resolves once running
+const sb = await Sandbox.create({ plan: "small", timeout: "10m" });  // resolves once running
 
 const r = await sb.exec("bash", "-c", "pip install --break-system-packages pandas && python3 -c 'import pandas; print(pandas.__version__)'");
 console.log(r.stdout, r.stderr, r.returncode);
@@ -62,7 +64,7 @@ That's the whole lifecycle: create, run, move files, stop or terminate.
 
 ## Plans and pricing
 
-Sandboxes come in multiple plan sizes, from a quick script to a heavier data-processing run. If you don't pass `plan`, you get `medium` — not the cheapest tier. Disk scales with plan.
+Sandboxes come in multiple plan sizes, from a quick script to a heavier data-processing run. If you don't pass `plan`, you get `small` — not the cheapest tier, which is `nano`. Disk scales with plan.
 
 For current plan specs (vCPU, RAM, disk) and hourly pricing, don't hardcode numbers — check the live catalog:
 
@@ -161,7 +163,7 @@ Every sandbox boots as its own microVM — via Kata Containers running on QEMU/K
 
 ## Limits and quotas
 
-- **Active sandboxes** — up to **25 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this; `stopped` doesn't. Going over it returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDKs) instead of a silent failure.
+- **Active sandboxes** — up to **50 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this; `stopped` doesn't. Going over it returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDKs) instead of a silent failure.
 - **Fleet capacity** — sandboxes run on a shared fleet, so a capacity crunch across all customers can occasionally return a `503` (`CapacityError`) on creation even when you're well under your own limit. Retry with backoff.
 - **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above).
 - **Disk** — `/workspace` scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); everything outside it shares 20 GB regardless of plan.
@@ -190,10 +192,11 @@ Tags are set once at creation — there's no endpoint to update them afterward.
 | Image refused at create (registry not supported, image not found or not public, no linux/amd64 variant, over 4 GiB compressed, not a valid reference) | `400` | `BadRequestError` |
 | Missing/invalid API key | `401` | `AuthenticationError` |
 | Account suspended | `402` | *(none yet — generic `APIStatusError`)* |
+| API key lacks the `compute:sandbox` scope | `403` | `PermissionDeniedError` |
 | Sandbox not found (or not yours) | `404` | `NotFoundError` |
 | Wrong state for this operation | `409` | `ConflictError` |
 | File transfer body over 100 MiB (either direction) | `413` | `ContentTooLargeError` |
-| Over the 25-active-sandboxes cap | `429` | `RateLimitError` / `TooManySandboxesError` |
+| Over the 50-active-sandboxes cap | `429` | `RateLimitError` / `TooManySandboxesError` |
 | Shared fleet capacity exhausted, creation temporarily disabled, custom images temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
 | Internal error | `5xx` | `InternalServerError` |
 
@@ -205,7 +208,7 @@ The Python and TypeScript SDKs each add a few client-side exceptions (same names
 pip install -U deepinfra
 ```
 
-Custom images need version 0.4.0 or later. Set `DEEPINFRA_API_KEY` (the same key you use for inference, from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys)) and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
+Custom images need version 0.4.0 or later. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes), and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
 
 A few things worth knowing beyond the basic example:
 
@@ -251,7 +254,7 @@ sb.exec("python3", "/workspace/script.py", timeout="30m")
 npm install deepinfra@latest
 ```
 
-Custom images need version 2.3.0 or later. Set `DEEPINFRA_API_KEY` (the same key you use for inference, from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys)) — the [Quickstart](#quickstart) above has a TypeScript tab.
+Custom images need version 2.3.0 or later. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes) — the [Quickstart](#quickstart) above has a TypeScript tab.
 
 A few things worth knowing beyond the basic example:
 
@@ -298,7 +301,7 @@ See [`examples/sandbox-quickstart.ts`](https://github.com/deepinfra/deepinfra-no
 
 ## HTTP API
 
-Everything above is also available directly over HTTP. Authenticate with your [API key](/account/authentication); only the plan catalog is public.
+Everything above is also available directly over HTTP. Authenticate with an [API key](/account/authentication) that has the `compute:sandbox` scope; a key without it gets `403` (`this API key does not have the 'compute:sandbox' scope`). Only the plan catalog is public.
 
 Create a sandbox:
 
@@ -307,7 +310,7 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "plan": "medium",
+    "plan": "small",
     "tags": {"job": "etl-42"},
     "timeout_seconds": 600
   }'
@@ -334,7 +337,7 @@ A sandbox's `image` is the pinned reference, and `fail_reason` is empty unless i
 ```json
 {
   "sandbox_id": "sb-xxxxxxxxxxxxxxxx",
-  "plan": "medium",
+  "plan": "small",
   "image": "docker.io/library/python:3.12-slim@sha256:...",
   "state": "running",
   "tags": {"job": "etl-42"},
