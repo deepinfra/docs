@@ -6,7 +6,7 @@ icon: robot
 
 Hosted Agents are fully managed virtual machines that run an open-source agent framework for you. You pick a framework and a plan, and DeepInfra provisions the instance, installs and configures the agent, and wires it to a dedicated DeepInfra API key — no servers to set up, no config files to bootstrap. Your instance is up and running in a few minutes, and its state persists across stops and restarts.
 
-Manage your instances at [Dashboard → Hosted Agents](https://deepinfra.com/dash/agents).
+Manage your instances at [Dashboard → Hosted Agents](https://deepinfra.com/dash/agents), or through the [HTTP API](#http-api) with an API key that has the `compute:agents` [scope](/account/authentication#scopes).
 
 ## Available frameworks
 
@@ -97,7 +97,7 @@ To roll back, pick a backup in the **Backups** table and click **Restore**.
 
 ## HTTP API
 
-Everything above is also available programmatically. Authenticate with your [API key](/account/authentication).
+Everything above is also available programmatically. Authenticate with an [API key](/account/authentication) that has the `compute:agents` [scope](/account/authentication#scopes). A new key doesn't have it: add it on the key's page at [Dashboard → Keys](https://deepinfra.com/dash/keys), or use an unrestricted key. Without it, every call except `GET /v1/agents/catalog` is refused with `403` (`this API key does not have the 'compute:agents' scope`).
 
 Create an instance:
 
@@ -141,7 +141,7 @@ curl -X DELETE https://api.deepinfra.com/v1/agents/{instance_id} \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY"
 ```
 
-Other endpoints: `GET /v1/agents/catalog` (frameworks, plans, and current pricing), `GET /v1/agents/{instance_id}/backups`, `POST /v1/agents/{instance_id}/backup`, and `POST /v1/agents/{instance_id}/backups/{backup_id}/restore`. See the [API Reference](https://docs.deepinfra.com/api-reference) for full schemas.
+Other endpoints: `GET /v1/agents/catalog` (frameworks, plans, and current pricing; needs no API key), `GET /v1/agents/{instance_id}/backups`, `POST /v1/agents/{instance_id}/backup`, and `POST /v1/agents/{instance_id}/backups/{backup_id}/restore`. See the [API Reference](https://docs.deepinfra.com/api-reference) for full schemas.
 
 ## FAQ
 
