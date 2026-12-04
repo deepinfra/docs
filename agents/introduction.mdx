@@ -146,7 +146,7 @@ Other endpoints: `GET /v1/agents/catalog` (frameworks, plans, and current pricin
 ## FAQ
 
 **How many instances can I run?**
-Up to 5 active instances per account.
+Up to 50 active instances per account if you have a payment method on file or have made a payment (an invoice or a prepaid top-up), and up to 10 otherwise. An instance counts as active while it's `creating`, `starting`, `running`, or `stopping`; stopped instances don't count. Creating, starting, or restoring an instance beyond the cap returns `429`. To raise a cap of 10 to 50, add a payment method at [Dashboard → Billing](https://deepinfra.com/dash/billing).
 
 **Where does my instance run?**
 Instances run in `us-west-2` by default. Accounts subject to EU data-protection rules are placed in `eu-central-1`. The region is shown on the instance details page.
