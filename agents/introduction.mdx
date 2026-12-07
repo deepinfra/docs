@@ -48,7 +48,7 @@ Both appear on your [Usage](https://deepinfra.com/dash/usage) page; compute show
     Go to [Dashboard → Hosted Agents](https://deepinfra.com/dash/agents) and click **Create Instance**.
   </Step>
   <Step title="Configure and create">
-    Pick a **Name** (up to 64 characters), an **Instance Type** (the agent framework), and a **Plan**, then click **Create**.
+    Pick a **Name**, an **Instance Type** (the agent framework), and a **Plan**, then click **Create**. A name has up to 64 characters: letters (of any alphabet), digits, spaces, dots, underscores and hyphens, and it starts with a letter or digit.
   </Step>
   <Step title="Wait for it to come up">
     Setup is fully automated and takes a few minutes. Once the instance is `running`, connect via the **dashboard** link (OpenClaw) or **SSH** (any framework).
@@ -111,6 +111,8 @@ curl -X POST https://api.deepinfra.com/v1/agents \
     "plan_id": "standard"
   }'
 ```
+
+`name` follows the same rule as in the dashboard. A name outside it is refused with `422`.
 
 List your instances:
 
