@@ -21,7 +21,7 @@ Authorization: Bearer $DEEPINFRA_API_KEY
 
 ### Scopes
 
-Each API key has scopes that say what it may do, or is [unrestricted](#unrestricted-keys). You choose them when you create the key and can change them at any time on the key's page in the dashboard. A new key starts with `inference`, `models:read`, `account:read`, `lora:read` and `voice:read`: enough to run and look up models.
+Each API key has scopes that say what it may do, or is [unrestricted](#unrestricted-keys). You choose them when you create the key and can change them at any time on the key's page in the dashboard. A new key starts with `inference`, `models:read`, `account:read` and `voice:read`: enough to run and look up models.
 
 Where an area has two scopes, the `:read` one only reads and the full one also creates, changes and deletes. The full one includes its `:read` scope, so a key never needs both.
 
@@ -38,8 +38,6 @@ Where an area has two scopes, the `:read` one only reads and the full one also c
 | `compute:agents` | Create, run and manage [agents](/agents/introduction) |
 | `compute:sandbox` | Create, run and manage [sandboxes](/sandboxes/overview) |
 | `inference` | Run models: chat and text completions, responses, embeddings, images, speech, transcription, video and tokenization, including the OpenAI- and Anthropic-compatible endpoints and realtime voice |
-| `lora` | Everything `lora:read` allows, and create, update and delete LoRA adapters |
-| `lora:read` | List and read your LoRA adapters and the ones available for a model |
 | `metrics` | Query the account's usage metrics |
 | `models` | Everything `models:read` allows, and manage your private models and custom deployments: change or delete models, and deploy, start, stop, update, rebalance and delete deployments |
 | `models:read` | List and look up models, including your private ones, with their docs and input and output schemas, and read your custom deployments: their details, stats, logs and config history, and which GPU configurations are free to deploy on |
