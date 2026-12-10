@@ -96,12 +96,6 @@
             ]
           },
           {
-            "group": "GPU Instances",
-            "pages": [
-              "gpu-instances/overview"
-            ]
-          },
-          {
             "group": "Sandboxes",
             "pages": [
               "sandboxes/overview"
@@ -197,5 +191,12 @@
       "github": "https://github.com/deepinfra",
       "linkedin": "https://www.linkedin.com/company/deep-infra/"
     }
-  }
+  },
+  "redirects": [
+    {
+      "source": "/gpu-instances/:slug*",
+      "destination": "/",
+      "permanent": false
+    }
+  ]
 }
