@@ -90,9 +90,7 @@
             "group": "Deploy Private Models",
             "pages": [
               "private-models/overview",
-              "private-models/custom-llms",
-              "private-models/lora",
-              "private-models/lora-image"
+              "private-models/custom-llms"
             ]
           },
           {
@@ -193,6 +191,16 @@
     }
   },
   "redirects": [
+    {
+      "source": "/private-models/lora",
+      "destination": "/private-models/overview",
+      "permanent": true
+    },
+    {
+      "source": "/private-models/lora-image",
+      "destination": "/private-models/overview",
+      "permanent": true
+    },
     {
       "source": "/gpu-instances/:slug*",
       "destination": "/",

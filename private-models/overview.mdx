@@ -1,10 +1,10 @@
 ---
 title: Deploy Private Models
-description: Run your own LLMs and image models on dedicated GPU infrastructure with autoscaling.
+description: Run your own LLMs on dedicated GPU infrastructure with autoscaling.
 icon: lock
 ---
 
-DeepInfra allows you to deploy your own models on dedicated infrastructure — your weights, your endpoint, your isolation.
+DeepInfra allows you to deploy your own LLMs on dedicated infrastructure — your weights, your endpoint, your isolation.
 
 ## Why run private models?
 
@@ -14,20 +14,6 @@ DeepInfra allows you to deploy your own models on dedicated infrastructure — y
 - **Autoscaling** — scale from 0 to many instances automatically based on load
 - **Competitive GPU pricing** — some of the lowest per-GPU-hour rates available, with no lock-in
 - **Simple deployment** — up and running in just a couple of clicks from the dashboard
-
-## What you can deploy
-
-<CardGroup cols={2}>
-  <Card title="Custom LLMs" icon="robot" href="/private-models/custom-llms">
-    Deploy any Hugging Face LLM on A100/H100/H200/B200/B300 GPUs with the OpenAI-compatible API.
-  </Card>
-  <Card title="LoRA Adapters" icon="sliders" href="/private-models/lora">
-    Deploy LoRA fine-tuned language models on top of supported base models.
-  </Card>
-  <Card title="LoRA Image Models" icon="image" href="/private-models/lora-image">
-    Deploy LoRA adapters for image generation from Civitai.
-  </Card>
-</CardGroup>
 
 ## GPU options
 
@@ -50,12 +36,8 @@ Unlike shared inference (pay per token), private deployments are billed per GPU-
 ## Getting started
 
 1. Go to [Dashboard → Deployments](https://deepinfra.com/dash/deployments)
-2. Click **New Deployment**
-3. Choose your deployment type (Custom LLM, LoRA, or LoRA Image)
+2. Click **New deployment**
+3. Choose a tab: **Custom LLM** to deploy a model from the public catalog or a Hugging Face repository, or **Fine-tuned LLM** to deploy your fine-tuned weights from a Hugging Face repository on top of a base model
 4. Fill in the configuration and deploy
 
-See the specific guides for each deployment type:
-
-- [Custom LLMs](/private-models/custom-llms)
-- [LoRA Adapters](/private-models/lora)
-- [LoRA Image Models](/private-models/lora-image)
+Both tabs share the configuration options described in the [Custom LLMs](/private-models/custom-llms) guide.
