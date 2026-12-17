@@ -141,7 +141,7 @@ This creates a token limited to `deepseek-ai/DeepSeek-V4-Flash-0731`, expiring i
 - Use `expires_at` (unix timestamp) instead of `expires_delta` if preferred
 
 <Note>
-`api_key_name` is deprecated. It used to choose the signing key. Omit it: a JWT is signed by the key that creates it, and naming a different key will be refused.
+`api_key_name` is deprecated. It used to choose the signing key. Omit it: a JWT is signed by the key that creates it, and a request that names a different key is refused with HTTP 403.
 </Note>
 
 ### Inspect a JWT
@@ -153,11 +153,15 @@ curl "https://api.deepinfra.com/v1/scoped-jwt?jwtoken=XXXX" \
 
 ```json
 {
-  "expires_at": 1738843515,
+  "issued_at": 1797465600,
+  "expires_at": 1797469200,
   "models": ["deepseek-ai/DeepSeek-V4-Flash-0731"],
-  "spending_limit": 1
+  "spending_limit": 1,
+  "spending_current": 0.12
 }
 ```
+
+`issued_at` is when the token was created; it is `null` for tokens created before December 16, 2026. `spending_current` is how much of `spending_limit` the token has used, in USD; it is `null` when the token has no spending limit.
 
 ### Use a scoped JWT
 
