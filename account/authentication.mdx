@@ -181,13 +181,27 @@ Requests using disallowed models, expired tokens, or over-budget tokens will be 
 
 ### Custom deployments with a scoped JWT
 
-A scoped JWT can also create and manage [custom deployments](/private-models/custom-llms) on the `/deploy` endpoints, so a third party can run a dedicated copy of a model without your API key.
+A scoped JWT can also create and manage [custom deployments](/private-models/custom-llms) on the `/deploy` endpoints, so a third party can run a dedicated copy of a model without your API key. This is off by default: only a JWT created with a `deploy_owner` label can use the `/deploy` endpoints. Any other JWT gets HTTP 403 there.
 
-- **Scopes:** the signing key needs `models` to create, update, stop, start or delete deployments, and `models:read` to read them. Without them the request is refused with HTTP 403.
-- **Create:** the JWT must have a `models` list, and the deployment's `base_model` must be in it. A JWT without `models` gets HTTP 403. A `base_model` that is not in the list, or a request without `base_model`, gets HTTP 400.
-- **Not allowed:** a JWT cannot deploy custom weights (`hf`), and a JWT with a `spending_limit` cannot create a deployment (HTTP 400). A deployment's GPU time is billed after use, so a spending limit could not hold.
-- **Isolation:** a JWT sees and manages only the deployments it created. For any other deployment of the account it gets HTTP 404, as for an id that does not exist, and the list and stats endpoints show only its own deployments. Your API keys see every deployment, as before.
-- **Lifetime and billing:** a deployment belongs to your account and is billed to it. It keeps running after the JWT expires; then stop or delete it with an API key.
+```bash
+curl -X POST "https://api.deepinfra.com/v1/scoped-jwt" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+  -d '{
+      "models": ["meta-llama/Llama-3.2-3B-Instruct"],
+      "expires_delta": 3600,
+      "deploy_owner": "partner-a"
+  }'
+```
+
+- **Signing key:** the API key that creates the JWT must list the `models` scope itself; an [unrestricted key](#unrestricted-keys) is refused with HTTP 403. The key must still list the scope at each request: `models` to create, update, stop, start or delete deployments, and `models:read` to read them. Otherwise the request gets HTTP 403.
+- **`deploy_owner`:** 1 to 64 characters: letters, digits, `.`, `_` and `-`. It needs a `models` list and no `spending_limit`, else HTTP 422. [Inspect](#inspect-a-jwt) shows it as `deploy_owner`.
+- **Create:** the deployment's `base_model` must be in the JWT's `models` list. A `base_model` that is not in the list, or a request without `base_model`, gets HTTP 400. A JWT cannot deploy custom weights (`hf`).
+- **Isolation:** the deployments a JWT creates belong to its signing key and its `deploy_owner` label together. A JWT sees and manages only those. For any other deployment of the account it gets HTTP 404, as for an id that does not exist, and the list and stats endpoints show only those deployments. Your API keys see every deployment, as before.
+- **New tokens:** a new JWT from the same API key with the same `deploy_owner` reaches the same deployments. So when a JWT expires, create a new one with the same label. Anyone who holds the API key can create a JWT with any label, so give each third party its own label and keep the key to yourself.
+- **Key rotation:** if you delete or rotate the signing key, no JWT reaches its deployments any more. Manage them with an API key.
+- **Calling the deployment:** the JWT can call the deployed model only if its `models` list also names it (`<your username>/<model_name>`). You can add that name when you create the JWT.
+- **Lifetime and billing:** a deployment belongs to your account and is billed to it. It keeps running after the JWT expires.
 
 Rebalancing a deployment still needs an API key.
 
@@ -202,4 +216,4 @@ curl -X POST "https://api.deepinfra.com/deploy/llm" \
     }'
 ```
 
-The JWT in this example must allow `meta-llama/Llama-3.2-3B-Instruct`.
+The JWT in this example must have a `deploy_owner` label and allow `meta-llama/Llama-3.2-3B-Instruct`.
