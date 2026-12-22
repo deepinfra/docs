@@ -110,7 +110,7 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 
 **How it runs.** Commands run as `root`, whatever `USER` the image sets, and the image's `ENTRYPOINT` and `CMD` are not run: nothing starts until you `exec()`. `/workspace` exists in every image and keeps the same persistence rules. `run_python()`/`runPython()` need `python3` in the image, and on an image without bash, run shell code with `sh -c` rather than `bash -c`.
 
-**First start.** A custom image isn't in the warm pool, so creating the sandbox pulls it. Common images start in 6–20 seconds; a 3.6 GiB image takes about 2 minutes on a node that hasn't pulled it before, and a restart on the same node takes seconds. We wait up to 8 minutes for a pull. The SDKs wait up to 10 minutes for `create()` when you pass an image, instead of the usual 5. Pull time is billed like the rest of a start.
+**First start.** A custom image isn't in the warm pool, so creating the sandbox pulls it. Common images start in 6–20 seconds; a 3.6 GiB image takes about 2 minutes on a node that hasn't pulled it before, and a restart on the same node takes seconds. We wait up to 8 minutes for a pull. When you pass an image, `create()` waits up to 10 minutes in the Python SDK and 12 in the TypeScript SDK, instead of the usual 5. Pull time is billed like the rest of a start.
 
 **When an image doesn't work.** A reference that fails the checks above is refused with `400` and the reason, and no sandbox is created. An image that passes them but can't start (no usable shell, too large once unpacked, gone from its registry by the time the node pulls it) moves the sandbox to `failed` as soon as that's clear, with the reason in `fail_reason`, and isn't retried — the SDKs raise `SandboxFailedError` carrying it. A `503` means custom images are briefly unavailable or the image's registry isn't answering (or is rate-limiting us); retry later.
 
@@ -132,7 +132,7 @@ A sandbox is subject to three independent clocks:
 
 - **Idle timeout** — configurable per sandbox with `timeout` at creation (an hour, by default, if you don't pass one, and there's currently no way to disable it). Idle time counts from when your last call finished, and a command that's still running counts as activity, so a long `exec()` keeps its sandbox up until it ends. Two rare cases can still stop a sandbox under a running command: an idle timeout under 10 seconds, and a command started on a sandbox that has already sat idle past its `timeout`, just before the stop goes through. The command then ends with `{"returncode": 9}` and no error line. Keep `timeout` at a minute or more, and longer than the gaps between your calls.
 - **24-hour running limit** — a sandbox auto-stops after 24 continuous hours of `running`. This resets every time you `start()` it, so stopping and restarting doesn't carry over — only the current run counts toward the 24h cap. You can `stop()`/`start()` the same sandbox indefinitely; there's no need to `terminate()` and recreate it just to reset the clock.
-- **Retention after stop** — a `stopped` sandbox has up to **7 days** to be `start()`-ed again before it's permanently deleted, `/workspace` included.
+- **Retention after stop** — a `stopped` sandbox has up to **7 days** to be `start()`-ed again before it's permanently deleted, `/workspace` included. A `start()` within about 2 hours of the stop takes a few seconds. After that, `/workspace` is restored from a snapshot first, and the start takes about 10–20 seconds, or longer with a lot of data.
 
 Independently, each `exec()` command has its own timeout: 60 seconds by default, up to a hard cap of 30 minutes.
 
@@ -156,14 +156,114 @@ The persistence model is narrower than "it's a VM, everything sticks around" —
 
 Every sandbox boots as its own microVM — via Kata Containers running on QEMU/KVM — with its own kernel and its own virtualized hardware boundary, not a namespaced slice of a host shared with other tenants. Networking is locked down to match:
 
-- A sandbox can reach the public internet (so `pip install` works), but accepts **no inbound connections** at all.
+- By default a sandbox can reach the public internet (so `pip install` works); a [network rule](#network-rules) can limit that. It accepts **no inbound connections** at all.
 - It can't reach other sandboxes or DeepInfra's internal infrastructure.
 - Downloads into a sandbox are capped at **1 Gbit/s**, and uploads out of it at **200 Mbit/s**.
 - Outbound SMTP (ports 25, 465, 587) is blocked.
+- `/etc/hostname` and `/etc/resolv.conf` are read-only.
+
+## Network rules
+
+A network rule sets what a sandbox can reach. Pass `network` when you create the sandbox, and change it later if you need to:
+
+| Mode | The sandbox can reach |
+|------|-----------------------|
+| `public` (default) | The public internet |
+| `allowlist` | Only the hosts in `allow`, plus DNS. For now `allow` must be exactly `["api.deepinfra.com"]`, which the SDKs fill in for you |
+| `blocked` | Nothing |
+
+DeepInfra's internal infrastructure and other sandboxes stay out of reach in every mode.
+
+<CodeGroup>
+
+```python Python
+sb = Sandbox.create(network="blocked")
+print(sb.network)             # mode='blocked' allow=[] status='applied'
+
+sb.set_network("allowlist")   # now reaches api.deepinfra.com and nothing else
+```
+
+```typescript TypeScript
+const sb = await Sandbox.create({ network: "blocked" });
+console.log(sb.network); // { mode: "blocked", allow: [], status: "applied" }
+
+await sb.setNetwork("allowlist"); // now reaches api.deepinfra.com and nothing else
+```
+
+```bash cURL
+curl -X PUT https://api.deepinfra.com/v1/sandboxes/{sandbox_id}/network \
+  -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"mode": "allowlist", "allow": ["api.deepinfra.com"]}'
+```
+
+</CodeGroup>
+
+**Applied or pending.** While a sandbox runs, its rule has a `status`: `applied` once the rule is in force, `pending` until then. A change usually applies in under a second. While it's `pending`, either the old or the new rule may be in force, and if the new rule isn't `public`, `exec()` and file calls are refused with `409`. The SDKs wait for `applied` for you: `create()` and `start()` as part of their usual wait, and `set_network()`/`setNetwork()` for up to 60 seconds. Over HTTP, the `PUT` itself waits about 10 seconds; if it still answers `pending`, repeat it.
+
+A few things to know:
+
+- A sandbox keeps its rule across `stop()` and `start()`.
+- You can change the rule while the sandbox is `running` or `stopped`; in any other state the call returns `409`.
+- Narrowing the rule doesn't stop what already runs in the sandbox. Its open connections hang until they time out.
+- A sandbox created with a rule other than `public` doesn't come from the warm pool, so it takes longer to start.
+- `docker pull` and `pip install` need `public`. Install what you need first, then narrow the rule.
+- `allowlist` limits where a sandbox connects, not what leaves it: data can still go out in API requests and DNS queries. Use `blocked` for data that must not leave.
+- Keep keys with the `compute:sandbox` scope out of an `allowlist` sandbox. Code that finds one can set the sandbox's rule back to `public`.
+- A `503` means network rules are briefly unavailable; retry later. Sandboxes keep the rules they have.
+
+Network rules need version 0.5.0 of the Python SDK or 2.4.0 of the TypeScript SDK.
+
+## Docker
+
+Docker works in every sandbox that runs our default image, with Compose v2 and buildx. There's nothing to turn on:
+
+<CodeGroup>
+
+```python Python
+sb = Sandbox.create(plan="small")
+r = sb.exec("docker", "run", "--rm", "alpine", "echo", "hi", timeout="5m")
+print(r.stdout)   # "hi"
+
+sb.fs.write("/workspace/compose.yaml", """
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]
+""")
+sb.exec("docker", "compose", "-f", "/workspace/compose.yaml", "up", "-d", "--wait", timeout="5m").check()
+print(sb.exec("curl", "-s", "localhost:8080").stdout)   # the nginx welcome page
+```
+
+```typescript TypeScript
+const sb = await Sandbox.create({ plan: "small" });
+const r = await sb.exec("docker", "run", "--rm", "alpine", "echo", "hi", { timeout: "5m" });
+console.log(r.stdout); // "hi"
+
+await sb.fs.write("/workspace/compose.yaml", `
+services:
+  web:
+    image: nginx:alpine
+    ports: ["8080:80"]
+`);
+(await sb.exec("docker", "compose", "-f", "/workspace/compose.yaml", "up", "-d", "--wait", { timeout: "5m" })).check();
+console.log((await sb.exec("curl", "-s", "localhost:8080")).stdout); // the nginx welcome page
+```
+
+</CodeGroup>
+
+- **Starting** — the Docker daemon starts on the first `docker` command, which takes about a second longer. A client that talks to `/var/run/docker.sock` directly (a Docker SDK, Testcontainers) needs one `docker` command, such as `docker info`, to run first.
+- **Memory** — once it runs, the daemon uses about 80–120 MiB of the plan's memory, and your containers share the rest.
+- **Storage** — images and containers live on the 20 GB disk outside `/workspace`, so they're gone after a `stop()` and get pulled again. `/workspace` can't hold Docker's data directory directly; an ext4 image file there, mounted through a loop device, can.
+- **Ports** — a published port is reachable only from inside the sandbox.
+- **Idle timeout** — a running container doesn't count as activity. An idle sandbox stops with its containers.
+- **Pulls** — sandboxes share outbound addresses, so an anonymous pull from Docker Hub can fail with `toomanyrequests`. Run `docker login` to use your own account's limit. Pulls need the `public` [network rule](#network-rules).
+- **Custom images** — Docker comes with our default image only. A [custom image](#custom-images) doesn't get it, even if you install the Docker packages in it.
 
 ## Limits and quotas
 
-- **Active sandboxes** — up to **50 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this; `stopped` doesn't. Going over it returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDKs) instead of a silent failure.
+- **Active sandboxes** — up to **50 non-stopped sandboxes per account** at a time. `creating`, `starting`, `running`, and `stopping` all count against this. Creating or starting one more returns a `429` (`RateLimitError`, aliased as `TooManySandboxesError` in the SDKs).
+- **All sandboxes** — up to **50 per account in total, `stopped` ones included**. Creating one more also returns a `429`; delete stopped sandboxes you no longer need to make room. `start()` isn't checked against this limit.
 - **Fleet capacity** — sandboxes run on a shared fleet, so a capacity crunch across all customers can occasionally return a `503` (`CapacityError`) on creation even when you're well under your own limit. Retry with backoff.
 - **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above).
 - **Disk** — `/workspace` scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); everything outside it shares 20 GB regardless of plan.
@@ -182,22 +282,25 @@ Tags come back on every lookup (`GET`, list) and can be used to filter client-si
 etl_boxes = Sandbox.list(tags={"job": "etl-42"})
 ```
 
+A sandbox takes at most 32 tags, with keys up to 64 bytes and values up to 256 bytes (UTF-8). Going over that is refused at creation with `422`.
+
 Tags are set once at creation — there's no endpoint to update them afterward.
 
 ## Errors
 
 | Cause | HTTP status | SDK exception |
 |-------|--------------|----------------|
-| Malformed request (bad/outside-`/workspace` path, empty command, timeout out of range) | `400` | `BadRequestError` |
+| Malformed request (bad/outside-`/workspace` path, empty command, timeout out of range, an `allow` list the network mode doesn't take) | `400` | `BadRequestError` |
 | Image refused at create (registry not supported, image not found or not public, no linux/amd64 variant, over 4 GiB compressed, not a valid reference) | `400` | `BadRequestError` |
 | Missing/invalid API key | `401` | `AuthenticationError` |
 | Account suspended | `402` | *(none yet — generic `APIStatusError`)* |
 | API key lacks the `compute:sandbox` scope | `403` | `PermissionDeniedError` |
 | Sandbox not found (or not yours) | `404` | `NotFoundError` |
-| Wrong state for this operation | `409` | `ConflictError` |
+| Wrong state for this operation, or an exec/file call while a [network rule](#network-rules) other than `public` is `pending` | `409` | `ConflictError` |
 | File transfer body over 100 MiB (either direction) | `413` | `ContentTooLargeError` |
-| Over the 50-active-sandboxes cap | `429` | `RateLimitError` / `TooManySandboxesError` |
-| Shared fleet capacity exhausted, creation temporarily disabled, custom images temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
+| Request body that doesn't validate (unknown network mode, too many or too long tags) | `422` | *(none yet — generic `APIStatusError`)* |
+| Over the cap of 50 active sandboxes, or of 50 in total with stopped ones included | `429` | `RateLimitError` / `TooManySandboxesError` |
+| Shared fleet capacity exhausted, creation temporarily disabled, custom images or network rules temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
 | Internal error | `5xx` | `InternalServerError` |
 
 The Python and TypeScript SDKs each add a few client-side exceptions (same names in both) for conditions that aren't a single HTTP response: `SandboxTimeoutError` (waiting for a state transition took too long), `SandboxFailedError` (the sandbox went to `failed` while you were waiting on it; it carries the server's `fail_reason` / `failReason`), `SandboxExecError` (the exec stream ended without a return code), and `CommandFailedError` (raised by `.check()` on a non-zero exit).
@@ -208,7 +311,7 @@ The Python and TypeScript SDKs each add a few client-side exceptions (same names
 pip install -U deepinfra
 ```
 
-Custom images need version 0.4.0 or later. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes), and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
+Custom images need version 0.4.0 or later, and network rules 0.5.0. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes), and you're executing code in an isolated microVM in a few lines — see the [Quickstart](#quickstart) above.
 
 A few things worth knowing beyond the basic example:
 
@@ -254,12 +357,12 @@ sb.exec("python3", "/workspace/script.py", timeout="30m")
 npm install deepinfra@latest
 ```
 
-Custom images need version 2.3.0 or later. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes) — the [Quickstart](#quickstart) above has a TypeScript tab.
+Custom images need version 2.3.0 or later, and network rules 2.4.0. Set `DEEPINFRA_API_KEY` to a key from [deepinfra.com/dash/keys](https://deepinfra.com/dash/keys) that has the `compute:sandbox` [scope](/account/authentication#scopes) — the [Quickstart](#quickstart) above has a TypeScript tab.
 
 A few things worth knowing beyond the basic example:
 
 - `timeout` accepts plain seconds (`600`) or a duration string (`"90s"`, `"10m"`, `"2h"`, `"1h30m"`), same as Python.
-- `Sandbox.create()` resolves once the sandbox is `running` by default. Pass `wait: false` to get it back immediately in whatever state it's in, or `waitTimeout` (seconds) to change how long it waits: 300 by default, 600 when you pass `image`.
+- `Sandbox.create()` resolves once the sandbox is `running` by default. Pass `wait: false` to get it back immediately in whatever state it's in, or `waitTimeout` (seconds) to change how long it waits: 300 by default, 720 when you pass `image`.
 - `sb.image` is the sandbox's pinned image, and `sb.failReason` says why a `failed` sandbox failed.
 - `Sandbox.fromId("sb-...")` reattaches to a sandbox by ID from anywhere in your code — same idea as the Python SDK's `from_id()`.
 - Every method already returns a `Promise` — there's no separate async client or `a`-prefixed twin like Python's `acreate`/`aexec`. `Promise.all()` over several `Sandbox.create()` calls is how you run many sandboxes at once.
@@ -317,10 +420,10 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 ```
 
 ```json
-{"sandbox_id": "sb-xxxxxxxxxxxxxxxx"}
+{"sandbox_id": "sb-xxxxxxxxxxxxxxxx", "network": {"mode": "public", "allow": [], "status": null}}
 ```
 
-Add `"image": "python:3.12-slim"` to the body to boot from a [custom image](#custom-images).
+Add `"image": "python:3.12-slim"` to the body to boot from a [custom image](#custom-images), or `"network": {"mode": "blocked"}` to set a [network rule](#network-rules).
 
 Get or list sandboxes:
 
@@ -343,7 +446,8 @@ A sandbox's `image` is the pinned reference, and `fail_reason` is empty unless i
   "tags": {"job": "etl-42"},
   "created_at": 1764660000,
   "provider": "kata-qemu",
-  "fail_reason": ""
+  "fail_reason": "",
+  "network": {"mode": "public", "allow": [], "status": "applied"}
 }
 ```
 
@@ -376,6 +480,21 @@ curl -X PUT "https://api.deepinfra.com/v1/sandboxes/{sandbox_id}/fs/content?path
 curl "https://api.deepinfra.com/v1/sandboxes/{sandbox_id}/fs/content?path=/workspace/in.csv" \
   -H "Authorization: Bearer $DEEPINFRA_API_KEY"
 ```
+
+Change the [network rule](#network-rules) of a running or stopped sandbox:
+
+```bash
+curl -X PUT https://api.deepinfra.com/v1/sandboxes/{sandbox_id}/network \
+  -H "Authorization: Bearer $DEEPINFRA_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"mode": "blocked"}'
+```
+
+```json
+{"mode": "blocked", "allow": [], "status": "applied"}
+```
+
+`status` is `null` unless the sandbox is running. If it's `pending`, repeat the call.
 
 Stop, start, or terminate:
 
@@ -413,7 +532,10 @@ It moves to `failed` and is deleted within about 5 minutes — `/workspace` is *
 Yes, any public linux/amd64 image with `/bin/sh` from one of the supported registries — see [Custom images](#custom-images). Private images aren't supported.
 
 **Can a sandbox reach other sandboxes, or my own infrastructure?**
-No. It can reach the public internet, but not other sandboxes and not DeepInfra's internal infrastructure.
+Not other sandboxes, and not DeepInfra's internal infrastructure. By default it can reach the public internet, including anything of yours that's public; a [network rule](#network-rules) can limit it to our API or cut it off completely.
+
+**Can I run Docker in a sandbox?**
+Yes, `docker` and `docker compose` work in every sandbox that runs our default image. See [Docker](#docker).
 
 **Why did my `fs.read()`/`fs.write()` call fail?**
 Most likely the path was outside `/workspace`, which comes back as `400`. A `404` means the file doesn't exist; `413` means the file is over the 100 MiB transfer cap.
