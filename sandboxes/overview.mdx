@@ -25,7 +25,7 @@ from deepinfra import Sandbox
 
 sb = Sandbox.create(plan="small", timeout="10m")    # blocks until running
 
-r = sb.exec("bash", "-c", "pip install pandas && python -c 'import pandas; print(pandas.__version__)'")
+r = sb.exec("bash", "-c", "pip install --break-system-packages pandas && python3 -c 'import pandas; print(pandas.__version__)'")
 print(r.stdout, r.stderr, r.returncode)
 
 out = sb.run_python("print(21 * 2)").check()         # .check() raises on non-zero exit
@@ -101,7 +101,7 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 **What an image must be.** It's checked when you create the sandbox, before anything starts:
 
 - From one of these registries: Docker Hub (`docker.io`, the default for a short name like `python:3.12-slim`), `ghcr.io`, `quay.io`, `gcr.io`, `public.ecr.aws`, `mcr.microsoft.com`, or `nvcr.io`. Private images and other registries aren't supported.
-- Written as `[registry/]repository[:tag][@sha256:digest]`, at most 512 bytes.
+- Written as `[registry/]repository[:tag][@sha256:digest]`, at most 512 characters.
 - Built for linux/amd64. A multi-platform image is fine; an arm64-only one is refused.
 - At most 4 GiB compressed and 127 layers, and at most 20 GB once unpacked.
 - It must contain `/bin/sh`. Busybox is enough, so `alpine` and `busybox` work; distroless images without a shell don't.
@@ -112,7 +112,7 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 
 **First start.** A custom image isn't in the warm pool, so creating the sandbox pulls it. Common images start in 6–20 seconds; a 3.6 GiB image takes about 2 minutes on a node that hasn't pulled it before, and a restart on the same node takes seconds. We wait up to 8 minutes for a pull. When you pass an image, `create()` in the SDKs waits up to 12 minutes instead of the usual 5. Pull time is billed like the rest of a start.
 
-**When an image doesn't work.** A reference that fails the checks above is refused with `400` and the reason, and no sandbox is created. An image that passes them but can't start (no usable shell, too large once unpacked, gone from its registry by the time the node pulls it) moves the sandbox to `failed` as soon as that's clear, with the reason in `fail_reason`, and isn't retried — the SDKs raise `SandboxFailedError` carrying it. A `503` means custom images are briefly unavailable or the image's registry isn't answering (or is rate-limiting us); retry later.
+**When an image doesn't work.** A reference that fails the checks above is refused with `400` and the reason (`422` if the reference is too long), and no sandbox is created. An image that passes them but can't start (no usable shell, too large once unpacked, gone from its registry by the time the node pulls it) moves the sandbox to `failed` as soon as that's clear, with the reason in `fail_reason`, and isn't retried — the SDKs raise `SandboxFailedError` carrying it. A `503` means custom images are briefly unavailable or the image's registry isn't answering (or is rate-limiting us); retry later.
 
 ## Lifecycle and timeouts
 
@@ -123,21 +123,25 @@ curl -X POST https://api.deepinfra.com/v1/sandboxes \
 | `running` | The sandbox is active and accepting commands |
 | `stopping` | The sandbox is shutting down; `/workspace` is being saved |
 | `stopped` | Shut down — not billed, `/workspace` preserved |
-| `failed` | Hit an unrecoverable error — **not** recoverable, see below |
+| `failed` | Hit an error. After a crash `/workspace` is lost; after a failed `start()` it's normally kept, see below |
 | `deleted` | Permanently removed (via `terminate()`, or automatic cleanup) |
 
 Operations are tied to state: `exec()` and `fs.read()`/`fs.write()` require `running`; `stop()` requires `running` or `starting`; `start()` requires `stopped`. Calling one from the wrong state returns a `409`/`ConflictError`.
 
 A sandbox is subject to three independent clocks:
 
-- **Idle timeout** — configurable per sandbox with `timeout` at creation (an hour, by default, if you don't pass one, and there's currently no way to disable it). Idle time counts from when your last call finished, and a running command counts as activity while its output stream is open, so a long `exec()` keeps its sandbox up until it ends. If you leave an `exec_stream()`/`execStream()` loop early, abort the call or lose the connection, the command goes on but no longer counts, and the idle timeout can stop the sandbox under it. Two rare cases can do that even with the stream open: an idle timeout under 10 seconds, and a command started on a sandbox that has already sat idle past its `timeout`, just before the stop goes through. The command then ends with `{"returncode": 9}` and no error line. Keep `timeout` at a minute or more, and longer than the gaps between your calls and than any command you stop reading.
+- **Idle timeout** — configurable per sandbox with `timeout` at creation (an hour, by default, if you don't pass one, and there's currently no way to disable it). Idle time counts from when your last `exec()` or file call finished; other calls, such as reading the sandbox's state, don't reset it. A running command counts as activity while its output stream is open, so a long `exec()` keeps its sandbox up until it ends. If you leave an `exec_stream()`/`execStream()` loop early, abort the call or lose the connection, the command goes on but no longer counts, and the idle timeout can stop the sandbox under it. Two rare cases can do that even with the stream open: an idle timeout under 10 seconds, and a command started on a sandbox that has already sat idle past its `timeout`, just before the stop goes through. The command then ends with `{"returncode": 9}` and no error line. Keep `timeout` at a minute or more, and longer than the gaps between your calls and than any command you stop reading.
 - **24-hour running limit** — a sandbox auto-stops after 24 continuous hours of `running`. This resets every time you `start()` it, so stopping and restarting doesn't carry over — only the current run counts toward the 24h cap. You can `stop()`/`start()` the same sandbox indefinitely; there's no need to `terminate()` and recreate it just to reset the clock.
-- **Retention after stop** — a `stopped` sandbox has up to **7 days** to be `start()`-ed again before it's permanently deleted, `/workspace` included. A `start()` within about 2 hours of the stop takes a few seconds. After that, `/workspace` is restored from a snapshot first, and the start takes about 10–20 seconds, or longer with a lot of data.
+- **Retention after stop** — a `stopped` sandbox has up to **7 days** to be `start()`-ed again before it's permanently deleted, `/workspace` included. A `start()` within about 2 hours of the stop takes a few seconds. After that, `/workspace` is restored from a snapshot first, and the start takes about 10–20 seconds, or longer with a lot of data. `start()` in the SDKs waits up to 5 minutes by default (12 with a custom image), so for a very large `/workspace` pass a longer `wait_timeout` (Python) or `waitTimeout` (TypeScript).
 
 Independently, each `exec()` command has its own timeout: 60 seconds by default, up to a hard cap of 30 minutes.
 
 <Warning>
-  A `failed` sandbox is not something to recover from — it is automatically deleted within about **5 minutes**, and unlike a clean `stop()`, its `/workspace` is **not** preserved. Treat `failed` as data loss, not a state to `start()` your way out of. `GET`/list responses include a `fail_reason` field with why it failed. The SDKs expose it as `sb.fail_reason` (Python) and `sb.failReason` (TypeScript), and the `SandboxFailedError` they raise carries it too.
+  A sandbox that crashes or runs out of memory goes to `failed`. It is automatically deleted within about **5 minutes**, and unlike after a clean `stop()`, its `/workspace` is **not** preserved. Treat that as data loss, not a state to `start()` your way out of.
+
+  A failed `start()` of a stopped sandbox is different: `/workspace` is normally kept as the last `stop()` saved it, and the sandbox goes from `failed` back to `stopped`, usually within a minute. Check its state and `start()` it again before you delete it.
+
+  `GET`/list responses include a `fail_reason` field with why it failed. The SDKs expose it as `sb.fail_reason` (Python) and `sb.failReason` (TypeScript), and the `SandboxFailedError` they raise carries it too.
 </Warning>
 
 ## Filesystem and persistence
@@ -150,7 +154,7 @@ The persistence model is narrower than "it's a VM, everything sticks around" —
 
 `exec()` isn't restricted the same way — a shell command can write anywhere on disk — but only what lands under `/workspace` will be there the next time you `start()`.
 
-**Persistence is also conditional on a clean stop.** If a sandbox crashes or is marked unhealthy — a node issue, an out-of-memory kill, anything that isn't you calling `stop()` — it goes to `failed`, and its `/workspace` is **not** preserved; the sandbox is torn down within a few minutes and any unsaved work in it is gone. Only an explicit `stop()` guarantees your data comes back.
+**Persistence is also conditional on a clean stop.** If a sandbox crashes or is marked unhealthy — a node issue, an out-of-memory kill, anything that isn't you calling `stop()` — it goes to `failed`, and its `/workspace` is **not** preserved; the sandbox is torn down within a few minutes and any unsaved work in it is gone. Only an explicit `stop()` guarantees your data comes back. A `start()` that fails is [not a crash](#lifecycle-and-timeouts): what the last `stop()` saved is normally kept.
 
 ## Isolation and networking
 
@@ -253,7 +257,7 @@ console.log((await sb.exec("curl", "-s", "localhost:8080")).stdout); // the ngin
 </CodeGroup>
 
 - **Starting** — the Docker daemon starts on the first `docker` command, which takes about a second longer. A client that talks to `/var/run/docker.sock` directly (a Docker SDK, Testcontainers) needs one `docker` command, such as `docker info`, to run first.
-- **Memory** — once it runs, the daemon uses about 80–120 MiB of the plan's memory, and your containers share the rest.
+- **Memory** — once it runs, the daemon uses about 80 to 120 MiB of the plan's memory, and about 150 MiB or more after some pulls and builds. Your containers share the rest.
 - **Storage** — images and containers live on the 20 GB disk outside `/workspace`, so they're gone after a `stop()` and get pulled again. `/workspace` can't hold Docker's data directory directly; an ext4 image file there, mounted through a loop device, can.
 - **Ports** — a published port is reachable only from inside the sandbox.
 - **Idle timeout** — a running container doesn't count as activity. An idle sandbox stops with its containers.
@@ -302,7 +306,7 @@ Tags are set once at creation — there's no endpoint to update them afterward.
 | Wrong state for this operation, or an exec/file call while a [network rule](#network-rules) other than `public` is `pending` | `409` | `ConflictError` |
 | File transfer body over 100 MiB (either direction), or a JSON request body over 1 MiB | `413` | `ContentTooLargeError` |
 | Command over about 100 KB (`command too large to execute`) | `200`, with an `error` line in the stream | `SandboxExecError` |
-| Request body that doesn't validate (unknown network mode, too many or too long tags) | `422` | *(none yet — generic `APIStatusError`)* |
+| Request body that doesn't validate (unknown network mode, too many or too long tags, an `image` over 512 characters) | `422` | *(none yet — generic `APIStatusError`)* |
 | Over the cap of 50 active sandboxes, or of 50 in total with stopped ones included | `429` | `RateLimitError` / `TooManySandboxesError` |
 | Too many file transfers at once; retry after a short wait | `429` | `RateLimitError` |
 | Shared fleet capacity exhausted, creation temporarily disabled, custom images or network rules temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
@@ -542,7 +546,7 @@ Nothing under `/workspace` is lost — it's preserved and restored when you `sta
 Three independent clocks apply: it idles out after its configured `timeout` (1 hour by default) with no activity (a running command counts as activity while its output stream is open), it auto-stops after 24 continuous hours of `running` (this resets on every `start()`, so repeated stop/start cycles don't add up), and once stopped it's permanently deleted after 7 days if you don't start it again.
 
 **What happens if my sandbox crashes?**
-It moves to `failed` and is deleted within about 5 minutes — `/workspace` is **not** preserved in this case. Only a clean `stop()` guarantees your data survives.
+It moves to `failed` and is deleted within about 5 minutes — `/workspace` is **not** preserved in this case. Only a clean `stop()` guarantees your data survives. If a `start()` fails instead, `/workspace` is normally kept: wait for the sandbox to go back to `stopped`, then `start()` it again.
 
 **Can I use my own image?**
 Yes, any public linux/amd64 image with `/bin/sh` from one of the supported registries — see [Custom images](#custom-images). Private images aren't supported.
