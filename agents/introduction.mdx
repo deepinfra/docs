@@ -43,9 +43,9 @@ Both appear on your [Usage](https://deepinfra.com/dash/usage) page; compute show
 Besides model calls, the DeepInfra API key of an instance created after December 7, 2026 can be used to:
 
 - Create and use [sandboxes](/sandboxes/overview), for example to run untrusted code outside the instance (scope `compute:sandbox`).
-- Create, start, stop and delete Hosted Agents on your account (scope `compute:agents`).
+- Manage every Hosted Agent on your account, not only its own instance (scope `compute:agents`). That includes creating and deleting instances, restoring a backup over current data, and opening an OpenClaw dashboard through a launch link.
 
-Both are billed to your account. The key of an older instance may lack these [scopes](/account/authentication#scopes). You can check and change a key's scopes at [Dashboard → Keys](https://deepinfra.com/dash/keys); restarting the instance keeps them.
+Sandboxes and instances it creates are billed to your account. The key of an older instance may lack these [scopes](/account/authentication#scopes). You can check and change a key's scopes at [Dashboard → Keys](https://deepinfra.com/dash/keys).
 
 ## Create an instance
 

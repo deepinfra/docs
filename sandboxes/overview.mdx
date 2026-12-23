@@ -130,7 +130,7 @@ Operations are tied to state: `exec()` and `fs.read()`/`fs.write()` require `run
 
 A sandbox is subject to three independent clocks:
 
-- **Idle timeout** — configurable per sandbox with `timeout` at creation (an hour, by default, if you don't pass one, and there's currently no way to disable it). Idle time counts from when your last call finished, and a command that's still running counts as activity, so a long `exec()` keeps its sandbox up until it ends. Two rare cases can still stop a sandbox under a running command: an idle timeout under 10 seconds, and a command started on a sandbox that has already sat idle past its `timeout`, just before the stop goes through. The command then ends with `{"returncode": 9}` and no error line. Keep `timeout` at a minute or more, and longer than the gaps between your calls.
+- **Idle timeout** — configurable per sandbox with `timeout` at creation (an hour, by default, if you don't pass one, and there's currently no way to disable it). Idle time counts from when your last call finished, and a running command counts as activity while its output stream is open, so a long `exec()` keeps its sandbox up until it ends. If you leave an `exec_stream()`/`execStream()` loop early, abort the call or lose the connection, the command goes on but no longer counts, and the idle timeout can stop the sandbox under it. Two rare cases can do that even with the stream open: an idle timeout under 10 seconds, and a command started on a sandbox that has already sat idle past its `timeout`, just before the stop goes through. The command then ends with `{"returncode": 9}` and no error line. Keep `timeout` at a minute or more, and longer than the gaps between your calls and than any command you stop reading.
 - **24-hour running limit** — a sandbox auto-stops after 24 continuous hours of `running`. This resets every time you `start()` it, so stopping and restarting doesn't carry over — only the current run counts toward the 24h cap. You can `stop()`/`start()` the same sandbox indefinitely; there's no need to `terminate()` and recreate it just to reset the clock.
 - **Retention after stop** — a `stopped` sandbox has up to **7 days** to be `start()`-ed again before it's permanently deleted, `/workspace` included. A `start()` within about 2 hours of the stop takes a few seconds. After that, `/workspace` is restored from a snapshot first, and the start takes about 10–20 seconds, or longer with a lot of data.
 
@@ -209,7 +209,7 @@ A few things to know:
 - A sandbox created with a rule other than `public` doesn't come from the warm pool, so it takes longer to start.
 - `docker pull` and `pip install` need `public`. Install what you need first, then narrow the rule.
 - `allowlist` limits where a sandbox connects, not what leaves it: data can still go out in API requests and DNS queries. Use `blocked` for data that must not leave.
-- Keep keys with the `compute:sandbox` scope out of an `allowlist` sandbox. Code that finds one can set the sandbox's rule back to `public`.
+- Keep unrestricted keys and keys with the `compute:sandbox` scope out of an `allowlist` sandbox. Code that finds one can set the sandbox's rule back to `public`, or create a new sandbox without the rule.
 - A `503` means network rules are briefly unavailable; retry later. Sandboxes keep the rules they have.
 
 Network rules need version 0.5.0 of the Python SDK or 2.4.0 of the TypeScript SDK.
@@ -267,7 +267,7 @@ console.log((await sb.exec("curl", "-s", "localhost:8080")).stdout); // the ngin
 - **Higher limits** — if you need more than 50 sandboxes, email [feedback@deepinfra.com](mailto:feedback@deepinfra.com). A higher limit applies to both counts above.
 - **Fleet capacity** — sandboxes run on a shared fleet, so a capacity crunch across all customers can occasionally return a `503` (`CapacityError`) on creation even when you're well under your own limit. Retry with backoff.
 - **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above).
-- **Request bodies** — the JSON body of a create, `exec()` or network rule call is capped at 1 MiB. A larger one returns a `413` (`ContentTooLargeError`). Upload a big script with `fs.write()` and run the file instead of passing it inline.
+- **Command size** — a command, inline script included, can be about 100 KB, and much less if it has many single quotes in it. A larger one isn't run: the output stream ends with the error `command too large to execute`, which the SDKs raise as `SandboxExecError`. Upload a bigger script with `fs.write()` and run the file.
 - **Disk** — `/workspace` scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); everything outside it shares 20 GB regardless of plan.
 
 ## Tags
@@ -301,12 +301,13 @@ Tags are set once at creation — there's no endpoint to update them afterward.
 | Sandbox not found (or not yours) | `404` | `NotFoundError` |
 | Wrong state for this operation, or an exec/file call while a [network rule](#network-rules) other than `public` is `pending` | `409` | `ConflictError` |
 | File transfer body over 100 MiB (either direction), or a JSON request body over 1 MiB | `413` | `ContentTooLargeError` |
+| Command over about 100 KB (`command too large to execute`) | `200`, with an `error` line in the stream | `SandboxExecError` |
 | Request body that doesn't validate (unknown network mode, too many or too long tags) | `422` | *(none yet — generic `APIStatusError`)* |
 | Over the cap of 50 active sandboxes, or of 50 in total with stopped ones included | `429` | `RateLimitError` / `TooManySandboxesError` |
 | Shared fleet capacity exhausted, creation temporarily disabled, custom images or network rules temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
 | Internal error | `5xx` | `InternalServerError` |
 
-The Python and TypeScript SDKs each add a few client-side exceptions (same names in both) for conditions that aren't a single HTTP response: `SandboxTimeoutError` (waiting for a state transition took too long), `SandboxFailedError` (the sandbox went to `failed` while you were waiting on it; it carries the server's `fail_reason` / `failReason`), `SandboxExecError` (the exec stream ended without a return code), and `CommandFailedError` (raised by `.check()` on a non-zero exit).
+The Python and TypeScript SDKs each add a few client-side exceptions (same names in both) for conditions that aren't a single HTTP response: `SandboxTimeoutError` (waiting for a state transition took too long), `SandboxFailedError` (the sandbox went to `failed` while you were waiting on it; it carries the server's `fail_reason` / `failReason`), `SandboxExecError` (the exec stream ended with an error or without a return code), and `CommandFailedError` (raised by `.check()` on a non-zero exit).
 
 ## Python SDK
 
@@ -355,7 +356,7 @@ for event in sb.exec_stream("bash", "-c", "pip install --break-system-packages r
         print(event.data, end="", flush=True)
 ```
 
-- With `asyncio`, use `async for event in sb.aexec_stream(...)`. Leaving either loop early doesn't stop the command: it keeps running in the sandbox until it exits or reaches its `timeout`.
+- With `asyncio`, use `async for event in sb.aexec_stream(...)`. Leaving either loop early doesn't stop the command: it keeps running until it exits or reaches its `timeout`. It no longer counts as activity, though, so keep the sandbox's [idle timeout](#lifecycle-and-timeouts) longer than the command.
 - For large scripts, write the file and run it rather than passing code inline:
 
 ```python
@@ -402,7 +403,7 @@ for await (const event of sb.execStream("bash", "-c", "pip install --break-syste
 }
 ```
 
-- `exec()` and `execStream()` take an `AbortSignal` (`{ signal }`): aborting makes the pending call or loop throw the signal's reason. Neither aborting nor leaving an `execStream()` loop early stops the command — it keeps running in the sandbox until it exits or reaches its `timeout`.
+- `exec()` and `execStream()` take an `AbortSignal` (`{ signal }`): aborting makes the pending call or loop throw the signal's reason. Neither aborting nor leaving an `execStream()` loop early stops the command — it keeps running until it exits or reaches its `timeout`. It no longer counts as activity, though, so keep the sandbox's [idle timeout](#lifecycle-and-timeouts) longer than the command.
 - For large scripts, write the file and run it rather than passing code inline:
 
 ```typescript
@@ -537,7 +538,7 @@ See the [API Reference](https://docs.deepinfra.com/api-reference) for full schem
 Nothing under `/workspace` is lost — it's preserved and restored when you `start()` again. Everything else in the container (installed packages, environment changes, `/tmp`, `/root`) is reset, because `start()` boots a fresh container rather than resuming the old one.
 
 **How long does a sandbox actually live?**
-Three independent clocks apply: it idles out after its configured `timeout` (1 hour by default) with no activity (a running command counts as activity), it auto-stops after 24 continuous hours of `running` (this resets on every `start()`, so repeated stop/start cycles don't add up), and once stopped it's permanently deleted after 7 days if you don't start it again.
+Three independent clocks apply: it idles out after its configured `timeout` (1 hour by default) with no activity (a running command counts as activity while its output stream is open), it auto-stops after 24 continuous hours of `running` (this resets on every `start()`, so repeated stop/start cycles don't add up), and once stopped it's permanently deleted after 7 days if you don't start it again.
 
 **What happens if my sandbox crashes?**
 It moves to `failed` and is deleted within about 5 minutes — `/workspace` is **not** preserved in this case. Only a clean `stop()` guarantees your data survives.
