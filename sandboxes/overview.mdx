@@ -258,7 +258,7 @@ console.log((await sb.exec("curl", "-s", "localhost:8080")).stdout); // the ngin
 - **Ports** — a published port is reachable only from inside the sandbox.
 - **Idle timeout** — a running container doesn't count as activity. An idle sandbox stops with its containers.
 - **Pulls** — sandboxes share outbound addresses, so an anonymous pull from Docker Hub can fail with `toomanyrequests`. Run `docker login` to use your own account's limit. Pulls need the `public` [network rule](#network-rules).
-- **Custom images** — Docker comes with our default image only. A [custom image](#custom-images) doesn't get it, even if you install the Docker packages in it.
+- **Custom images** — Docker is set up in our default image only. We don't set it up or support it in a [custom image](#custom-images).
 
 ## Limits and quotas
 
@@ -266,7 +266,7 @@ console.log((await sb.exec("curl", "-s", "localhost:8080")).stdout); // the ngin
 - **All sandboxes** — up to **50 per account in total, `stopped` ones included**. Creating one more also returns a `429`; delete stopped sandboxes you no longer need to make room. `start()` isn't checked against this limit.
 - **Higher limits** — if you need more than 50 sandboxes, email [feedback@deepinfra.com](mailto:feedback@deepinfra.com). A higher limit applies to both counts above.
 - **Fleet capacity** — sandboxes run on a shared fleet, so a capacity crunch across all customers can occasionally return a `503` (`CapacityError`) on creation even when you're well under your own limit. Retry with backoff.
-- **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above).
+- **File transfers** — both `fs.write()` and `fs.read()` are capped at 100 MiB per call (see above). Too many transfers at the same time can also return a `429`: nothing was read or written, so wait a little and retry. The SDKs retry for up to a minute before they raise `RateLimitError` (Python 0.5.0, TypeScript 2.4.0).
 - **Command size** — a command, inline script included, can be about 100 KB, and much less if it has many single quotes in it. A larger one isn't run: the output stream ends with the error `command too large to execute`, which the SDKs raise as `SandboxExecError`. Upload a bigger script with `fs.write()` and run the file.
 - **Disk** — `/workspace` scales with plan (see the [catalog](#plans-and-pricing) for exact numbers); everything outside it shares 20 GB regardless of plan.
 
@@ -304,6 +304,7 @@ Tags are set once at creation — there's no endpoint to update them afterward.
 | Command over about 100 KB (`command too large to execute`) | `200`, with an `error` line in the stream | `SandboxExecError` |
 | Request body that doesn't validate (unknown network mode, too many or too long tags) | `422` | *(none yet — generic `APIStatusError`)* |
 | Over the cap of 50 active sandboxes, or of 50 in total with stopped ones included | `429` | `RateLimitError` / `TooManySandboxesError` |
+| Too many file transfers at once; retry after a short wait | `429` | `RateLimitError` |
 | Shared fleet capacity exhausted, creation temporarily disabled, custom images or network rules temporarily unavailable, or the image's registry not answering | `503` | `CapacityError` |
 | Internal error | `5xx` | `InternalServerError` |
 
@@ -553,7 +554,7 @@ Not other sandboxes, and not DeepInfra's internal infrastructure. By default it 
 Yes, `docker` and `docker compose` work in every sandbox that runs our default image. See [Docker](#docker).
 
 **Why did my `fs.read()`/`fs.write()` call fail?**
-Most likely the path was outside `/workspace`, which comes back as `400`. A `404` means the file doesn't exist; `413` means the file is over the 100 MiB transfer cap.
+Most likely the path was outside `/workspace`, which comes back as `400`. A `404` means the file doesn't exist; `413` means the file is over the 100 MiB transfer cap. A `429` means too many transfers are running at once: retry after a short wait.
 
 **What happens if my account is suspended?**
 Sandbox creation, `start()`, and any exec/file-transfer calls are blocked (`402`) while your account is suspended — for example, when your balance runs out. `stop()` and `terminate()` still work, so you can shut down a sandbox (and its billing) even while suspended. Consider [Automatic Top-Up](https://deepinfra.com/dash/billing) if you're running unattended jobs.
