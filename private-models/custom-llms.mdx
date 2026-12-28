@@ -26,17 +26,20 @@ A deployment has fixed parameters:
 | Parameter | Description |
 |-----------|-------------|
 | `model_name` | Name used for inference calls |
-| `gpu` | `A100-80GB`, `H100-80GB`, `H200-141GB`, `B200-180GB`, `B300-288GB` (and more) |
-| `num_gpus` | Number of GPUs (model weights must fit with room for KV cache) |
-| `max_batch_size` | Max parallel requests; additional requests are queued |
-| `weights` | Hugging Face repo (public or private) |
+| `gpu` | `A100-80GB`, `H100-80GB`, `H200-141GB`, `B200-180GB`, `B300-270GB` (and more) |
+| `num_gpus` | GPUs per instance: 1, 2, 4 or 8 (model weights must fit with room for KV cache) |
+| `base_model` | Public model to deploy as a private model |
+| `hf.repo` | Hugging Face repo (public or private) with your own weights, instead of `base_model` |
 
 And dynamic settings (can be changed while running):
 
 | Setting | Description |
 |---------|-------------|
-| `min_instances` | Minimum running copies (0 = scale to zero) |
-| `max_instances` | Maximum copies during high load |
+| `settings.min_instances` | Minimum running copies, at least 1. To stop all copies, [stop the deployment](#stop-or-delete-a-deployment) |
+| `settings.max_instances` | Maximum copies during high load |
+| `standard_args.max_concurrent_requests` | Max parallel requests per copy; additional requests are queued. An update replaces all of `standard_args`, so send every value you want to keep |
+
+Some base models deploy from a fixed configuration. Their deployments show `"fixed_config": true` in `/deploy/list`, and these settings can't be changed: create a new deployment instead.
 
 ## Create a deployment
 
@@ -50,14 +53,11 @@ Go to [Dashboard → New deployment → Custom LLM](https://deepinfra.com/dash/d
 curl -X POST https://api.deepinfra.com/deploy/llm \
   -d '{
     "model_name": "test-model",
-    "gpu": "A100-80GB",
-    "num_gpus": 2,
-    "max_batch_size": 64,
-    "hf": {
-        "repo": "deepseek-ai/DeepSeek-V4-Flash-0731"
-    },
+    "gpu": "B300-270GB",
+    "num_gpus": 4,
+    "base_model": "deepseek-ai/DeepSeek-V4-Pro-0813",
     "settings": {
-        "min_instances": 0,
+        "min_instances": 1,
         "max_instances": 1
     }
   }' \
@@ -103,17 +103,21 @@ You can also use `deploy_id` before the model is running:
 
 ## Update scaling settings
 
+The GPUs of all running copies count toward your [GPU limit](#limitations), and copies above the limit don't start. For example, 2 copies with 4 GPUs each need a limit of 8.
+
 ```bash
 curl -X PUT https://api.deepinfra.com/deploy/DEPLOY_ID \
   -d '{"settings": {"min_instances": 2, "max_instances": 2}}' \
   -H 'Content-Type: application/json' \
-  -H "Authorization: Bearer $DEPLOY_API_KEY"
+  -H "Authorization: Bearer $DEEPINFRA_API_KEY"
 ```
 
-## Delete a deployment
+## Stop or delete a deployment
 
-- Use the trash icon in [Dashboard → Deployments](https://deepinfra.com/dash/deployments)
-- Or: `DELETE https://api.deepinfra.com/deploy/DEPLOY_ID`
+A running deployment always has at least one copy, so it is billed even with no traffic.
+
+- **Stop**: `POST https://api.deepinfra.com/deploy/DEPLOY_ID/stop`. To start it again: `POST https://api.deepinfra.com/deploy/DEPLOY_ID/start`
+- **Delete**: use the trash icon in [Dashboard → Deployments](https://deepinfra.com/dash/deployments), or `DELETE https://api.deepinfra.com/deploy/DEPLOY_ID`
 
 ## Limitations
 
