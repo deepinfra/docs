@@ -69,12 +69,12 @@ console.log(response.text);
 
 ## Incomplete ranges
 
-Some models, for example `salesforce-sovereign-intelligence/SOV-Transcribe-1`, mark the parts of the audio whose text can be missing or cut, for example when the model repeated itself and was stopped. The request still succeeds with status 200, and the reply has:
+Some models, for example [SOV-Transcribe-1](https://deepinfra.com/salesforce-sovereign-intelligence/SOV-Transcribe-1), mark the parts of the audio whose text can be missing or cut, for example when the model repeated itself and was stopped. The request still succeeds with status 200, and the reply has:
 
 - the field `incomplete_ranges` in the `json` and `verbose_json` formats and in the inference API reply: a list of ranges, with `start` and `end` in seconds of your audio and a `reason`;
 - the header `X-DeepInfra-Incomplete-Ranges`, with the same ranges. The `text` format has only the header.
 
-The field and the header are present only when there is at least one range.
+The field and the header are present only when there is at least one range. A reply without them is not a guarantee that the transcript is complete.
 
 ```json
 {
