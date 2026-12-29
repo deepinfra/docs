@@ -1,0 +1,129 @@
+---
+title: Extella
+description: Give any DeepInfra model with tool calling the Extella MCP server, so a small model finds a checked Extella program and runs it instead of redoing the logic.
+icon: microchip
+---
+
+[Extella](https://extella.ai) is an extensible software environment that connects AI models, software tools and devices into working systems. Its core lets you configure and change how each module runs, from document processing to controlling sensors and robots.
+
+With Extella a small model gets frontier accuracy on exact tasks: a program that works is checked, saved once, then run again by name with new parameters, instead of the model writing the same logic again each time. Extella exposes these programs (experts) through a remote MCP server at `https://api.extella.ai/mcp/`. The example below lists its tools, hands them to a DeepInfra model as OpenAI-style functions, and runs the tool calls the model makes.
+
+## Installation
+
+```bash
+pip install openai "mcp>=2.4"
+```
+
+Get your API key from the [Dashboard](https://deepinfra.com/dash/keys) and an Extella token from the Extella app (**Library > System > Tokens**, a token tied to an agent). The model sees only the programs saved under that agent. If your programs read files on your computer, keep Extella Desktop running.
+
+```bash
+export DEEPINFRA_API_KEY="<your DeepInfra API key here>"
+export EXTELLA_API_TOKEN="<your Extella token here>"
+```
+
+## The tools
+
+| Tool | What it does |
+|---|---|
+| `search_experts` | Finds saved Extella programs for a task |
+| `get_expert` | Reads a program's description, parameters and code |
+| `run_expert` | Runs a program with parameters and returns its result |
+| `check_task` | Gets the result of a long run |
+
+The Extella server has more tools (agents, rules, a key-value store). Small models choose better from a short list, so the example passes only these four.
+
+## Run an agent
+
+The instructions go into the first user message rather than a system message, following the [tool calling tips](/chat/tool-calling). For Qwen models the example sets `reasoning_effort` to `none`, which makes tool rounds faster.
+
+```python
+import asyncio
+import json
+import os
+import sys
+
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from openai import OpenAI
+
+EXTELLA = os.environ.get("EXTELLA_API_URL", "https://api.extella.ai")
+MODEL = os.environ.get("MODEL", "Qwen/Qwen3.5-9B")
+TOOLS = {"search_experts", "get_expert", "run_expert", "check_task"}
+INSTRUCTIONS = (
+    "You can use Extella. Extella programs (experts) are checked programs that run on the user's "
+    "computer and can read their files. For any task with files, folders, tables, documents or "
+    "calculations, call search_experts first; if an expert fits, run it with run_expert instead of "
+    "doing the task yourself. Then answer in plain words."
+)
+
+
+def secret(name: str) -> str:
+    path = os.environ.get(f"{name}_FILE")
+    value = open(os.path.expanduser(path)).read() if path else os.environ.get(name, "")
+    if not value.strip():
+        sys.exit(f"Set {name} or {name}_FILE.")
+    return value.strip()
+
+
+def extella_headers(token: str) -> dict:
+    # An Extella token belongs to one agent; Extella says which.
+    auth = {"X-Auth-Token": token, "X-Profile-Id": "default"}
+    r = httpx2.post(f"{EXTELLA}/api/token/validate", json={"token": token}, headers=auth, timeout=30)
+    v = r.json() if r.status_code == 200 else {}
+    if not v.get("valid") or not v.get("agent_id"):
+        sys.exit("Extella says this token is not valid. Create one in the Extella app: Library > System > Tokens.")
+    return {**auth, "X-Agent-Id": v["agent_id"]}
+
+
+async def main(task: str) -> None:
+    client = OpenAI(api_key=secret("DEEPINFRA_API_KEY"), base_url=os.environ.get("DEEPINFRA_BASE_URL", "https://api.deepinfra.com/v1/openai"))
+    headers = extella_headers(secret("EXTELLA_API_TOKEN"))
+
+    http = httpx2.AsyncClient(headers=headers, timeout=httpx2.Timeout(60, read=600))
+    async with http, streamable_http_client(f"{EXTELLA}/mcp/", http_client=http) as streams:
+        async with ClientSession(*streams[:2]) as mcp:
+            await mcp.initialize()
+            listed = (await mcp.list_tools()).tools
+            tools = [
+                {"type": "function", "function": {"name": t.name, "description": t.description or "", "parameters": t.input_schema}}
+                for t in listed
+                if t.name in TOOLS
+            ]
+
+            # DeepInfra advises against system messages with tool calling.
+            messages = [{"role": "user", "content": f"{INSTRUCTIONS}\n\nTask: {task}"}]
+            for _ in range(8):
+                extra = {"reasoning_effort": "none"} if "qwen" in MODEL.lower() else {}  # Qwen answers faster without thinking
+                resp = client.chat.completions.create(model=MODEL, messages=messages, tools=tools, temperature=0, **extra)
+                msg = resp.choices[0].message
+                messages.append(msg.model_dump(exclude_none=True, include={"role", "content", "tool_calls"}))
+                if not msg.tool_calls:
+                    print(msg.content)
+                    return
+                for call in msg.tool_calls:
+                    args = json.loads(call.function.arguments or "{}")
+                    print(f"-> {call.function.name}({json.dumps(args)[:200]})", file=sys.stderr)
+                    result = await mcp.call_tool(call.function.name, args)
+                    text = "\n".join(c.text for c in result.content if getattr(c, "type", "") == "text")
+                    messages.append({"role": "tool", "tool_call_id": call.id, "content": text[:8000]})
+            print("Stopped after 8 steps without a final answer.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit('Usage: python deepinfra_extella_mcp.py "your task"')
+    asyncio.run(main(" ".join(sys.argv[1:])))
+```
+
+```bash
+python extella_agent.py "Reconcile the fund in /path/to/fund"
+```
+
+Use another model by setting `MODEL`, for example `MODEL=Qwen/Qwen3.8-27B` or `MODEL=google/gemma-4-31B-it`.
+
+## What a run looks like
+
+In our test, asked to reconcile a folder of synthetic fund statements with no hint about Extella, Qwen 3.5 9B (served through an OpenAI-compatible endpoint) called `search_experts`, then `run_expert` with the folder path, and answered with the program's result: 363 positions, 48 breaks, 48 answers, the same cause counts as the program's own report.
+
+More examples, including a version without the MCP client, are in the [Extella examples repository](https://github.com/extella-ai/extella-mcp).
