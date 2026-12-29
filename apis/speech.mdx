@@ -92,7 +92,7 @@ X-DeepInfra-Incomplete-Ranges: 347.700-403.250;repetition, 403.250-463.200;repet
 
 Reasons: `repetition` (the model repeated text and was stopped) and `length_cap` (the text hit the output length limit). More reasons can be added, so accept other values too.
 
-To read the header, split it on `, `, then each item on `;` (range, reason), then the range on `-` (start, end). The header has at most the first 32 ranges. When there are more, the header `X-DeepInfra-Incomplete-Ranges-Total` gives the full count, and the field has all of them. The `text` format has no field. Use `json` or `verbose_json` when you need every range, or when your code runs in a browser, because browser JavaScript cannot read these headers.
+To read the header, split it on `, `, then each item on `;` (range, reason), then the range on `-` (start, end). The header has at most the first 32 ranges. When there are more, the header `X-DeepInfra-Incomplete-Ranges-Total` gives the full count, and the field has all of them. The `text` format has no field. Use `json` or `verbose_json` when you need every range. Browser JavaScript can read both headers.
 
 SOV-Transcribe-1 returns no timestamps, so it does not support the `srt` and `vtt` formats: these requests get a 400 error.
 
