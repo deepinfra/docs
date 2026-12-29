@@ -67,6 +67,35 @@ console.log(response.text);
 }
 ```
 
+## Incomplete ranges
+
+Some models, for example `salesforce-sovereign-intelligence/SOV-Transcribe-1`, mark the parts of the audio whose text can be missing or cut, for example when the model repeated itself and was stopped. The request still succeeds with status 200, and the reply has:
+
+- the field `incomplete_ranges` in the `json` and `verbose_json` formats and in the inference API reply: a list of ranges, with `start` and `end` in seconds of your audio and a `reason`;
+- the header `X-DeepInfra-Incomplete-Ranges`, with the same ranges. The `text` format has only the header.
+
+The field and the header are present only when there is at least one range.
+
+```json
+{
+  "text": "...",
+  "incomplete_ranges": [
+    {"start": 347.7, "end": 403.25, "reason": "repetition"},
+    {"start": 403.25, "end": 463.2, "reason": "repetition"}
+  ]
+}
+```
+
+```text
+X-DeepInfra-Incomplete-Ranges: 347.700-403.250;repetition, 403.250-463.200;repetition
+```
+
+Reasons: `repetition` (the model repeated text and was stopped) and `length_cap` (the text hit the output length limit). More reasons can be added, so accept other values too.
+
+To read the header, split it on `, `, then each item on `;` (range, reason), then the range on `-` (start, end). The header has at most the first 32 ranges. When there are more, the header `X-DeepInfra-Incomplete-Ranges-Total` gives the full count, and the field has all of them.
+
+SOV-Transcribe-1 returns no timestamps, so it does not support the `srt` and `vtt` formats: these requests get a 400 error.
+
 ## Nemotron 3.5 Transcribe: instructions and speaker labels
 
 [Nemotron 3.5 Transcribe](https://deepinfra.com/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) follows a text instruction. By default, it writes a readable transcript with punctuation and capitalization, without fillers and accidental repetitions. It has two text fields:
