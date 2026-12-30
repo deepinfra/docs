@@ -120,7 +120,8 @@
               "integrations/pi",
               "integrations/hermes-agent",
               "integrations/autogen",
-              "integrations/clef"
+              "integrations/clef",
+              "integrations/nodecode"
             ]
           },
           {

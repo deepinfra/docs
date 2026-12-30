@@ -1,0 +1,71 @@
+---
+title: Nodecode
+description: Use DeepInfra models with Nodecode through a custom OpenAI-compatible provider.
+icon: terminal
+---
+
+[Nodecode](https://nodecode.ai) is an open-source (MIT) AI agent for the terminal with a built-in MCP client and cron scheduler. It doesn't ship DeepInfra as a built-in provider, but it speaks the OpenAI completions dialect, so you can add DeepInfra as a custom provider and run any [LLM from our catalog](https://deepinfra.com/models/text-generation).
+
+## Configure the provider
+
+Add a `deepinfra` provider to `~/.nodecode/config.jsonc` and pick a DeepInfra model as the default:
+
+```jsonc
+{
+  "general": {
+    "default_model": { "provider": "deepinfra", "model": "deepseek-ai/DeepSeek-V4-Flash" }
+  },
+  "providers": {
+    "deepinfra": {
+      "sdk": "openai-completions",
+      "base_url": "https://api.deepinfra.com/v1/openai"
+    }
+  }
+}
+```
+
+Get your API key from the [Dashboard](https://deepinfra.com/dash/keys) and export it. Nodecode resolves a provider key from `<PROVIDER_ID>_API_KEY` when none is written in the config, so the file stays free of secrets:
+
+```bash
+export DEEPINFRA_API_KEY=<your DeepInfra API key>
+nodecode
+```
+
+## How the config maps to DeepInfra
+
+- **`base_url`** is `https://api.deepinfra.com/v1/openai`. With `"sdk": "openai-completions"`, Nodecode appends `/chat/completions`, so requests go to `POST https://api.deepinfra.com/v1/openai/chat/completions`.
+- **`model`** is the DeepInfra model id exactly as the catalog spells it, such as `deepseek-ai/DeepSeek-V4-Flash`. The id is case-sensitive and is sent as-is.
+- **Model metadata** (context window, pricing, reasoning) comes from `deepinfra`'s entry in the models.dev catalog that Nodecode uses, so nothing else needs declaring to run a catalog model.
+
+<Note>
+  To get the current context window and pricing for this or any other model, fetch [`/v1/openai/models?filter=with_meta&sort_by=nodecode`](https://api.deepinfra.com/v1/openai/models?filter=with_meta&sort_by=nodecode), or see the [model's page](https://deepinfra.com/deepseek-ai/DeepSeek-V4-Flash).
+</Note>
+
+## Run it
+
+```bash
+nodecode
+```
+
+`/models` in the shell lists the providers and lets you pick another DeepInfra model. For a model the catalog does not know, declare it under `models`:
+
+```jsonc
+"providers": {
+  "deepinfra": {
+    "sdk": "openai-completions",
+    "base_url": "https://api.deepinfra.com/v1/openai",
+    "models": [{ "id": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo" }]
+  }
+}
+```
+
+## Learn more
+
+<CardGroup cols={2}>
+  <Card title="Nodecode documentation" icon="book" href="https://nodecode.ai/docs/">
+    Install, config reference, and the rest of Nodecode's docs.
+  </Card>
+  <Card title="Chat Completions" icon="comments" href="/chat/overview">
+    DeepInfra's OpenAI-compatible API.
+  </Card>
+</CardGroup>
